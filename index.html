@@ -31,6 +31,7 @@
 <button id="flip" disabled>Flip camera</button>
 <p id="seen"></p>
 <p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels.</small></p>
+<label><input type="checkbox" id="acting" checked> Show actions (slower)</label>
 <div id="stage">
   <video id="video" autoplay muted playsinline></video>
   <canvas id="overlay"></canvas>
@@ -130,7 +131,7 @@ function mood(scores) {
 }
 
 // Every face gets a box and a mood guess: red with a name if it knows them, green if not
-function drawFace(canvas, box, name, feeling) {
+function drawFace(canvas, box, name, feeling, doing) {
   const ctx = canvas.getContext('2d');
   const size = Math.max(20, Math.round(canvas.width / 16));
   const color = name ? 'red' : 'lime';
@@ -152,7 +153,87 @@ function drawFace(canvas, box, name, feeling) {
     write(name, fitsAbove ? box.y - 8 : below, 'red', 'white');
     if (!fitsAbove) below += size + 4;
   }
-  write(feeling, Math.min(below, canvas.height - 6), 'white', 'black');
+  const y = Math.min(below, canvas.height - (doing ? size + 10 : 6)); // keep both lines on screen
+  ctx.font = `bold ${Math.round(size * 0.7)}px -apple-system, sans-serif`; // smaller, to cut overlap
+  write(feeling, y, 'white', 'black');
+  if (doing) write(doing, y + Math.round(size * 0.8), 'yellow', 'black');
+}
+
+// Actions: a body model and an object model, combined with simple rules
+const BODY_MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/human-models@3.0.4/models/';
+let poseModel = null, objectModel = null, bodies = [], things = [], lastScan = 0, mouths = [];
+
+async function loadActionModels() {
+  try {
+    poseModel = await faceapi.tf.loadGraphModel(BODY_MODELS + 'movenet-multipose.json');
+    objectModel = await faceapi.tf.loadGraphModel(BODY_MODELS + 'centernet.json');
+  } catch (e) { console.error(e); poseModel = objectModel = null; }
+}
+
+// Find people's joints and nearby objects, in frame pixels
+async function scan(canvas) {
+  const tf = faceapi.tf, w = canvas.width, h = canvas.height, side = Math.max(w, h);
+  const [poseOut, objectOut] = tf.tidy(() => {
+    const square = tf.browser.fromPixels(canvas).pad([[0, side - h], [0, side - w], [0, 0]]).toFloat();
+    return [
+      poseModel.execute(tf.image.resizeBilinear(square, [256, 256]).toInt().expandDims(0)),
+      objectModel.execute(tf.image.resizeBilinear(square, [512, 512]).expandDims(0), 'tower_0/detections'),
+    ];
+  });
+  const [poses, objects] = await Promise.all([poseOut.array(), objectOut.array()]);
+  tf.dispose([poseOut, objectOut]);
+  bodies = poses[0].filter(p => p[55] > 0.2).map(p => Array.from({ length: 17 }, (_, i) =>
+    p[3 * i + 2] > 0.25 ? { x: p[3 * i + 1] * side, y: p[3 * i] * side } : null));
+  things = objects[0].filter(o => o[4] > 0.3).map(o => ({ type: o[5],
+    x1: o[0] / 512 * side, y1: o[1] / 512 * side, x2: o[2] / 512 * side, y2: o[3] / 512 * side }));
+}
+
+// Object type numbers used by the object model
+const DRINKS = [39, 40, 41], FOODS = [46, 47, 48, 49, 50, 51, 52, 53, 54, 55];
+const PHONE = [67], COMPUTER = [63, 66], BOOK = [73], TOOTHBRUSH = [79];
+
+function action(face, talking) {
+  const size = face.width;
+  const center = { x: face.x + face.width / 2, y: face.y + face.height / 2 };
+  const body = bodies.find(b => b[0] && Math.hypot(b[0].x - center.x, b[0].y - center.y) < size);
+  const hands = body ? [body[9], body[10]].filter(Boolean) : [];
+  // distance from a point to an object's box (0 if inside it)
+  const gap = (p, o) => Math.hypot(Math.max(o.x1 - p.x, 0, p.x - o.x2), Math.max(o.y1 - p.y, 0, p.y - o.y2));
+  const atFace = types => things.some(o => types.includes(o.type) && gap(center, o) < size * 0.7);
+  const inHand = types => things.some(o => types.includes(o.type) && hands.some(p => gap(p, o) < size * 0.6));
+
+  if (atFace(TOOTHBRUSH)) return 'Brushing teeth';
+  if (atFace(DRINKS)) return 'Drinking';
+  if (atFace(FOODS)) return 'Eating';
+  if (atFace(PHONE)) return 'Holding a phone to face';
+  if (inHand(PHONE)) return 'Using a phone';
+  if (inHand(DRINKS)) return 'Holding a drink';
+  if (inHand(FOODS)) return 'Holding food';
+  if (inHand(BOOK)) return 'Holding a book';
+  if (inHand(COMPUTER)) return 'Using a computer';
+  if (hands.some(p => Math.hypot(p.x - center.x, p.y - center.y) < size * 1.1)) return 'Touching face';
+  if (body) {
+    const up = [[9, 5], [10, 6]].filter(([wrist, shoulder]) =>
+      body[wrist] && body[shoulder] && body[wrist].y < body[shoulder].y).length;
+    if (up === 2) return 'Both hands raised';
+    if (up === 1) return 'Hand raised';
+  }
+  if (talking) return 'Talking';
+  if (body && body[5] && body[11] && body[13]) {
+    return body[13].y - body[11].y < (body[11].y - body[5].y) * 0.5 ? 'Sitting' : 'Standing';
+  }
+  return 'Action unclear';
+}
+
+// Talking = the mouth opening keeps changing over the last couple of seconds
+function isTalking(face) {
+  const p = face.landmarks.positions, box = face.detection.box, now = performance.now();
+  const open = Math.hypot(p[66].x - p[62].x, p[66].y - p[62].y) / box.height;
+  mouths = mouths.filter(m => now - m.time < 3000);
+  const recent = mouths.filter(m => Math.hypot(m.x - box.x, m.y - box.y) < box.width * 0.6).map(m => m.open);
+  mouths.push({ x: box.x, y: box.y, open, time: now });
+  recent.push(open);
+  return recent.length >= 4 && Math.max(...recent) - Math.min(...recent) > 0.035;
 }
 
 // Check a small copy of the current camera picture instead of the live video
@@ -199,12 +280,18 @@ async function loop() {
       const slow = setTimeout(() => $('seen').textContent = 'Still checking after 20 seconds. This phone may be stuck.', 20000);
       const faces = m ? await task.withFaceDescriptors() : await task;
       clearTimeout(slow);
+      const acting = $('acting').checked && poseModel && objectModel;
+      if (acting && performance.now() - lastScan > 1500) {
+        await scan(frame);
+        lastScan = performance.now();
+      }
       $('seen').textContent = `Faces seen: ${faces.length} (${faceapi.tf.getBackend()}, ${Math.round(performance.now() - started)} ms)`;
       canvas.width = frame.width;
       canvas.height = frame.height;
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
-        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions));
+        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions),
+          acting ? action(face.detection.box, isTalking(face)) : null);
       }
     }
   } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
@@ -226,7 +313,9 @@ showPeople();
     await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
     await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 7)');
+    say('Ready. (version 8) Loading actions...');
+    await loadActionModels();
+    say(poseModel && objectModel ? 'Ready. (version 8)' : 'Ready. (version 8) Actions could not load.');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
