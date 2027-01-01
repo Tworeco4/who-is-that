@@ -239,17 +239,46 @@ function isTalking(face) {
 
 // Single age guesses jump around, so use the middle value of the recent ones for each face
 let ageTracks = [];
-function ageText(box, age) {
-  const now = performance.now();
+// Only read age from faces that are close enough and looking roughly at the camera
+function ageProblem(face) {
+  if (face.detection.box.width < 90) return 'Age: move closer';
+  const p = face.landmarks.positions;
+  const middle = (from, to) => p.slice(from, to).reduce((sum, q) =>
+    ({ x: sum.x + q.x / (to - from), y: sum.y + q.y / (to - from) }), { x: 0, y: 0 });
+  const left = middle(36, 42), right = middle(42, 48), nose = p[30];
+  const dx = right.x - left.x, dy = right.y - left.y;
+  const turn = ((nose.x - left.x) * dx + (nose.y - left.y) * dy) / (dx * dx + dy * dy); // 0.5 = straight on
+  return turn < 0.3 || turn > 0.7 ? 'Age: face the camera' : null;
+}
+
+// Second look at a mirrored copy of the face, averaged with the first
+async function ageReading(canvas, face) {
+  const [crop] = await faceapi.extractFaces(canvas, [face.alignedRect]);
+  const mirror = document.createElement('canvas');
+  mirror.width = crop.width;
+  mirror.height = crop.height;
+  const ctx = mirror.getContext('2d');
+  ctx.translate(crop.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(crop, 0, 0);
+  const second = await faceapi.nets.ageGenderNet.predictAgeAndGender(mirror);
+  return (face.age + second.age) / 2;
+}
+
+async function ageText(canvas, face) {
+  const box = face.detection.box, now = performance.now();
   ageTracks = ageTracks.filter(t => now - t.time < 2000);
   let track = ageTracks.find(t => Math.hypot(t.x - box.x, t.y - box.y) < box.width * 0.6);
   if (!track) ageTracks.push(track = { ages: [] });
   Object.assign(track, { x: box.x, y: box.y, time: now });
-  track.ages.push(age);
-  if (track.ages.length > 25) track.ages.shift();
-  if (track.ages.length < 5) return 'Age: checking...';
-  const middle = Math.round([...track.ages].sort((a, b) => a - b)[Math.floor(track.ages.length / 2)]);
-  return `Age about ${Math.max(0, middle - 5)}-${middle + 5}`;
+  const problem = ageProblem(face);
+  if (!problem) {
+    track.ages.push(await ageReading(canvas, face));
+    if (track.ages.length > 25) track.ages.shift();
+  }
+  if (track.ages.length < 5) return problem || 'Age: checking...';
+  const median = Math.round([...track.ages].sort((a, b) => a - b)[Math.floor(track.ages.length / 2)]);
+  return `Age about ${Math.max(0, median - 5)}-${median + 5}`;
 }
 
 // Check a small copy of the current camera picture instead of the live video
@@ -308,7 +337,7 @@ async function loop() {
         const best = m ? m.findBestMatch(face.descriptor) : null;
         drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions),
           acting ? action(face.detection.box, isTalking(face)) : null,
-          ageText(face.detection.box, face.age));
+          await ageText(frame, face));
       }
     }
   } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
@@ -331,9 +360,9 @@ showPeople();
     await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
     await faceapi.nets.ageGenderNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 9) Loading actions...');
+    say('Ready. (version 10) Loading actions...');
     await loadActionModels();
-    say(poseModel && objectModel ? 'Ready. (version 9)' : 'Ready. (version 9) Actions could not load.');
+    say(poseModel && objectModel ? 'Ready. (version 10)' : 'Ready. (version 10) Actions could not load.');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
