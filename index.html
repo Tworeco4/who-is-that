@@ -68,7 +68,9 @@ function matcher() {
   return known.length ? new faceapi.FaceMatcher(known, THRESHOLD) : null;
 }
 
-const options = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+const options = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.4 });
+// Saved photos stay stricter so faint background faces don't get a photo rejected
+const photoOptions = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
 
 $('add').onclick = async () => {
   const name = $('name').value.trim();
@@ -80,7 +82,7 @@ $('add').onclick = async () => {
     say(`Reading photo ${i + 1} of ${files.length}...`);
     try {
       const img = await faceapi.bufferToImage(file);
-      const faces = await faceapi.detectAllFaces(img, options())
+      const faces = await faceapi.detectAllFaces(img, photoOptions())
         .withFaceLandmarks().withFaceDescriptors();
       if (faces.length === 1) found.push(Array.from(faces[0].descriptor));
     } catch (e) { console.error(e); }
@@ -108,7 +110,7 @@ $('clear').onclick = () => {
 async function openCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
   } catch (e) {
     return say('Camera blocked. Allow camera access and make sure the address starts with https.');
   }
@@ -156,11 +158,31 @@ function drawFace(canvas, box, name, feeling) {
 // Check a small copy of the current camera picture instead of the live video
 const frame = document.createElement('canvas');
 function grabFrame(video) {
-  const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+  const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
   frame.width = Math.round(video.videoWidth * scale);
   frame.height = Math.round(video.videoHeight * scale);
   frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+  brighten(frame);
   return frame;
+}
+
+// In dim light, brighten the copy being checked (the picture on screen stays the same)
+const meter = document.createElement('canvas');
+meter.width = meter.height = 32;
+function brighten(canvas) {
+  const small = meter.getContext('2d', { willReadFrequently: true });
+  small.drawImage(canvas, 0, 0, 32, 32);
+  const d = small.getImageData(0, 0, 32, 32).data;
+  let light = 0;
+  for (let i = 0; i < d.length; i += 4) light += (d[i] + d[i + 1] + d[i + 2]) / 3;
+  light /= d.length / 4;
+  const ctx = canvas.getContext('2d');
+  ctx.globalCompositeOperation = 'screen';
+  for (let k = 0; k < 3 && light < 70; k++) {
+    ctx.drawImage(canvas, 0, 0);
+    light = 255 - (255 - light) ** 2 / 255;
+  }
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 async function loop() {
@@ -204,7 +226,7 @@ showPeople();
     await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
     await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 6)');
+    say('Ready. (version 7)');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
