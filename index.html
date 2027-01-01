@@ -29,6 +29,7 @@
 <h3>2. Recognize</h3>
 <button id="start" disabled>Open camera</button>
 <button id="flip" disabled>Flip camera</button>
+<p id="seen"></p>
 <div id="stage">
   <video id="video" autoplay muted playsinline></video>
   <canvas id="overlay"></canvas>
@@ -138,9 +139,12 @@ function drawFace(canvas, box, name) {
 async function loop() {
   const video = $('video'), canvas = $('overlay');
   try {
-    if (video.videoWidth) {
+    if (!video.videoWidth) $('seen').textContent = 'Waiting for camera picture...';
+    else {
+      if (!$('seen').textContent.startsWith('Faces')) $('seen').textContent = 'Looking... the first check can take a while.';
       const faces = await faceapi.detectAllFaces(video, options())
         .withFaceLandmarks().withFaceDescriptors();
+      $('seen').textContent = `Faces seen: ${faces.length}`;
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       const m = matcher();
@@ -149,7 +153,7 @@ async function loop() {
         drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null);
       }
     }
-  } catch (e) { console.error(e); }
+  } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
   setTimeout(loop, 30); // short pause so the box keeps up with the face
 }
 
