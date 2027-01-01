@@ -1,5 +1,12 @@
 <!DOCTYPE html>
 <html lang="en">
+<!--
+  Who Is That: a camera web app that runs entirely in the phone's browser.
+  - Faces: recognizes only people you add with their consent, everyone else is "Unknown"
+  - Bodies: 17 joints per person, short-term prediction, and simple movement rules
+  - Nothing is recorded or uploaded. Only face number-codes are saved, on this phone.
+  Movement alone cannot show intent or danger. The app never contacts anyone or acts on its own.
+-->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,6 +14,9 @@
 <style>
   body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:16px;max-width:600px}
   button,input{font-size:16px;padding:10px;margin:4px 0;box-sizing:border-box}
+  label{display:block;margin:6px 0}
+  input[type=range]{width:100%;padding:0}
+  .note{background:#fff3cd;color:#000;padding:10px;border-radius:8px}
   input[type=text]{width:100%}
   #stage{position:relative;margin-top:8px}
   video,canvas{width:100%;display:block}
@@ -22,6 +32,7 @@
 <p>Only add people who said it's OK. Pick 3 to 5 clear photos with just their face in them.</p>
 <input type="text" id="name" placeholder="Their name">
 <input type="file" id="photos" accept="image/*" multiple>
+<label><input type="checkbox" id="consent"> This person agreed to be added</label>
 <button id="add" disabled>Add person</button>
 <ul id="people"></ul>
 <button id="clear">Delete everyone</button>
@@ -29,6 +40,12 @@
 <h3>2. Recognize</h3>
 <button id="start" disabled>Open camera</button>
 <button id="flip" disabled>Flip camera</button>
+<button id="stop" disabled>Stop camera</button>
+<p class="note">Movement alone can't show intent or danger. A red box only means a movement rule matched. This app never contacts anyone or does anything on its own, and records no video.</p>
+<label>Alert sensitivity: <b id="senseText"></b><input type="range" id="sense" min="1" max="5" value="3"></label>
+<label>Checks in a row before red: <b id="needText"></b><input type="range" id="need" min="1" max="5" value="2"></label>
+<label><input type="checkbox" id="skeleton" checked> Show joints and predicted movement</label>
+<label><input type="checkbox" id="eyes" checked> Track eyes</label>
 <p id="seen"></p>
 <p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels. Ages are rough and often off by several years.</small></p>
 <label><input type="checkbox" id="acting" checked> Show actions (slower)</label>
@@ -58,7 +75,11 @@ function save() {
 function showPeople() {
   $('people').replaceChildren(...Object.keys(people).map(n => {
     const li = document.createElement('li');
-    li.textContent = `${n} (${people[n].length} photos)`;
+    li.textContent = `${n} (${people[n].length} photos) `;
+    const remove = document.createElement('button');
+    remove.textContent = 'Remove';
+    remove.onclick = () => { delete people[n]; shown = []; save(); showPeople(); };
+    li.append(remove);
     return li;
   }));
 }
@@ -77,6 +98,7 @@ $('add').onclick = async () => {
   const name = $('name').value.trim();
   const files = [...$('photos').files];
   if (!name || !files.length) return say('Type a name and pick at least one photo.');
+  if (!$('consent').checked) return say('Only add someone who agreed. Check the box to confirm.');
   $('add').disabled = true;
   const found = [];
   for (const [i, file] of files.entries()) {
@@ -95,6 +117,7 @@ $('add').onclick = async () => {
     showPeople();
     $('name').value = '';
     $('photos').value = '';
+    $('consent').checked = false;
   } else {
     say('No usable face found. Use clear photos with exactly one face.');
   }
@@ -104,6 +127,7 @@ $('add').onclick = async () => {
 $('clear').onclick = () => {
   if (!confirm('Delete everyone?')) return;
   people = {};
+  shown = [];
   save();
   showPeople();
 };
@@ -116,8 +140,9 @@ async function openCamera() {
     return say('Camera blocked. Allow camera access and make sure the address starts with https.');
   }
   $('video').srcObject = stream;
+  tracks = []; shown = []; poseHistory = []; // a camera switch must not look like a movement
   await $('video').play();
-  $('flip').disabled = false;
+  $('flip').disabled = $('stop').disabled = false;
   say('Camera on.');
   if (!running) { running = true; loop(); }
 }
@@ -130,34 +155,35 @@ function mood(scores) {
   return score < 0.7 ? 'Mood unclear' : `Looks ${MOODS[top]}`;
 }
 
-// Every face gets a box and a mood guess: red with a name if it knows them, green if not
-function drawFace(canvas, box, name, feeling, doing, years) {
-  const ctx = canvas.getContext('2d');
-  const size = Math.max(20, Math.round(canvas.width / 16));
-  const color = name ? 'red' : 'lime';
-  ctx.lineWidth = Math.max(3, Math.round(canvas.width / 160));
-  ctx.strokeStyle = color;
+// Face box with the name (only for saved people) or "Unknown", then the guesses
+function drawFace(ctx, box, name, feeling, doing, years) {
+  const canvas = ctx.canvas;
+  const size = Math.max(18, Math.round(canvas.width / 20));
+  ctx.lineWidth = Math.max(2, Math.round(canvas.width / 300));
+  ctx.strokeStyle = 'white';
   ctx.strokeRect(box.x, box.y, box.width, box.height);
   ctx.font = `bold ${size}px -apple-system, sans-serif`;
-  ctx.lineJoin = 'round';
-  const write = (text, y, fill, outline) => {
-    const x = Math.max(4, Math.min(box.x, canvas.width - ctx.measureText(text).width - 4));
-    ctx.strokeStyle = outline;
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = fill;
-    ctx.fillText(text, x, y);
-  };
   let below = box.y + box.height + size;
-  if (name) {
-    const fitsAbove = box.y > size + 8;
-    write(name, fitsAbove ? box.y - 8 : below, 'red', 'white');
-    if (!fitsAbove) below += size + 4;
-  }
+  const fitsAbove = box.y > size + 8;
+  if (name) write(ctx, name, box.x, fitsAbove ? box.y - 8 : below, 'red', 'white');
+  else write(ctx, 'Unknown', box.x, fitsAbove ? box.y - 8 : below, 'white', 'black');
+  if (!fitsAbove) below += size + 4;
   const lines = [[feeling, 'white'], [doing, 'yellow'], [years, 'cyan']].filter(line => line[0]);
   const gap = Math.round(size * 0.8);
   const top = Math.min(below, canvas.height - gap * (lines.length - 1) - 6); // keep all lines on screen
-  ctx.font = `bold ${Math.round(size * 0.7)}px -apple-system, sans-serif`; // smaller, to cut overlap
-  lines.forEach(([text, color], i) => write(text, top + gap * i, color, 'black'));
+  ctx.font = `bold ${Math.round(size * 0.7)}px -apple-system, sans-serif`;
+  lines.forEach(([text, color], i) => write(ctx, text, box.x, top + gap * i, color, 'black'));
+}
+
+// Outlined text that stays inside the picture
+function write(ctx, text, left, y, fill, outline) {
+  const x = Math.max(4, Math.min(left, ctx.canvas.width - ctx.measureText(text).width - 4));
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = outline;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
 }
 
 // Actions: a body model and an object model, combined with simple rules
@@ -185,11 +211,15 @@ async function runModel(canvas, model, size, whole, output) {
   return { data: data[0], side };
 }
 
-// Joints are checked often so movements show up quickly
+// Find every person's 17 joints and outline box
 async function scanBodies(canvas) {
   const { data, side } = await runModel(canvas, poseModel, 256, true);
-  bodies = data.filter(p => p[55] > 0.2).map(p => Array.from({ length: 17 }, (_, i) =>
-    p[3 * i + 2] > 0.25 ? { x: p[3 * i + 1] * side, y: p[3 * i] * side } : null));
+  bodies = data.filter(p => p[55] > 0.2).map(p => {
+    const joints = Array.from({ length: 17 }, (_, i) =>
+      p[3 * i + 2] > 0.25 ? { x: p[3 * i + 1] * side, y: p[3 * i] * side } : null);
+    joints.box = { x: p[52] * side, y: p[51] * side, width: (p[54] - p[52]) * side, height: (p[53] - p[51]) * side };
+    return joints;
+  });
   const now = performance.now();
   poseHistory = [...poseHistory.filter(h => now - h.time < 2000), { time: now, bodies }];
 }
@@ -283,7 +313,7 @@ function action(face, talking) {
 function isTalking(face) {
   const p = face.landmarks.positions, box = face.detection.box, now = performance.now();
   const open = Math.hypot(p[66].x - p[62].x, p[66].y - p[62].y) / box.height;
-  mouths = mouths.filter(m => now - m.time < 3000);
+  mouths = mouths.filter(m => now - m.time < 4000);
   const recent = mouths.filter(m => Math.hypot(m.x - box.x, m.y - box.y) < box.width * 0.6).map(m => m.open);
   mouths.push({ x: box.x, y: box.y, open, time: now });
   recent.push(open);
@@ -335,6 +365,195 @@ async function ageText(canvas, face) {
   return `Age about ${Math.max(0, median - 5)}-${median + 5}`;
 }
 
+// ---------- Tracking, prediction and movement rules ----------
+// Speeds are measured in "torso lengths per second" so distance from the camera matters less.
+let tracks = [], nextId = 1;
+const STRICTNESS = [1.6, 1.3, 1, 0.8, 0.65]; // threshold multiplier for sensitivity 1 to 5
+const LIMITS = { armSwing: 4, rush: 3.2, approach: 0.7, drop: 2 }; // at medium sensitivity
+
+const midpoint = (a, b) => a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : a || b || null;
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const centre = box => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+// Shoulder-to-hip length, with fallbacks when hips are out of view
+function torsoLength(joints) {
+  const shoulders = midpoint(joints[5], joints[6]), hips = midpoint(joints[11], joints[12]);
+  if (shoulders && hips) return distance(shoulders, hips);
+  if (joints[5] && joints[6]) return distance(joints[5], joints[6]) * 1.4;
+  return joints.box.height * 0.3;
+}
+
+// Give each body to the nearest existing track, or start a new one
+function updateTracks(found, now) {
+  tracks = tracks.filter(t => now - t.seen < 1000);
+  const free = new Set(tracks);
+  for (const joints of found) {
+    const at = centre(joints.box);
+    let best = null, reach = Math.max(joints.box.width, joints.box.height) * 0.6;
+    for (const t of free) {
+      const d = distance(at, centre(t.samples.at(-1).joints.box));
+      if (d < reach) { best = t; reach = d; }
+    }
+    if (best) free.delete(best);
+    else tracks.push(best = { id: nextId++, samples: [], hits: {}, dropAt: -1e9, alertUntil: 0, rule: '' });
+    best.seen = now;
+    best.samples = [...best.samples.filter(s => now - s.time < 2000), { time: now, joints }];
+  }
+}
+
+// The newest sample and an earlier one far enough apart to measure speed
+function pair(track) {
+  const current = track.samples.at(-1);
+  const earlier = [...track.samples].reverse().find(s => current.time - s.time >= 120);
+  if (!earlier || current.time - earlier.time > 900) return null;
+  return { current, earlier, seconds: (current.time - earlier.time) / 1000 };
+}
+
+// Which rules does this track match right now?
+function matchRules(track, strictness) {
+  const two = pair(track);
+  if (!two) return [];
+  const { current, earlier, seconds } = two;
+  const a = earlier.joints, b = current.joints;
+  const torso = Math.max(20, ...track.samples.map(s => torsoLength(s.joints)));
+  const speed = (from, to) => distance(from, to) / seconds / torso;
+  const matched = [];
+
+  // 1. Rapid arm swing: a wrist moving fast compared with its own shoulder
+  for (const [wrist, shoulder] of [[9, 5], [10, 6]]) {
+    if (!a[wrist] || !b[wrist] || !a[shoulder] || !b[shoulder]) continue;
+    const rel = j => ({ x: j[wrist].x - j[shoulder].x, y: j[wrist].y - j[shoulder].y });
+    if (speed(rel(a), rel(b)) > LIMITS.armSwing * strictness) { matched.push('Rapid arm swing'); break; }
+  }
+
+  const bodyA = midpoint(a[11], a[12]) || midpoint(a[5], a[6]);
+  const bodyB = midpoint(b[11], b[12]) || midpoint(b[5], b[6]);
+  if (bodyA && bodyB) {
+    // 2. Lunge or rush: the whole body moving fast sideways, or quickly getting bigger (coming closer)
+    const sideways = Math.abs(bodyB.x - bodyA.x) / seconds / torso;
+    const bothTorsos = a[5] && a[11] && b[5] && b[11];
+    const growth = bothTorsos ? (torsoLength(b) / torsoLength(a) - 1) / seconds : 0;
+    if (sideways > LIMITS.rush * strictness || growth > LIMITS.approach * strictness) matched.push('Lunge or fast rush');
+
+    // 3. Sudden fall: a fast drop, followed by the body being tipped over
+    if ((bodyB.y - bodyA.y) / seconds / torso > LIMITS.drop * strictness) track.dropAt = current.time;
+    const top = midpoint(b[5], b[6]), hips = midpoint(b[11], b[12]);
+    const tipped = top && hips && Math.abs(top.x - hips.x) > Math.abs(hips.y - top.y) * 1.4;
+    const wide = b.box.width > b.box.height * 1.2;
+    if (current.time - track.dropAt < 2500 && (tipped || wide)) matched.push('Sudden fall');
+  }
+  return matched;
+}
+
+// A rule must match several checks in a row before the box turns red
+function checkAlerts(track, now, need, strictness) {
+  const matched = matchRules(track, strictness);
+  for (const rule of ['Sudden fall', 'Lunge or fast rush', 'Rapid arm swing']) {
+    track.hits[rule] = matched.includes(rule) ? (track.hits[rule] || 0) + 1 : 0;
+  }
+  const rule = Object.keys(track.hits).find(r => track.hits[r] >= need);
+  if (rule) { track.rule = rule; track.alertUntil = now + 1500; }
+}
+
+// Where each moving joint should be in 0.3 seconds if it keeps going the same way
+function predict(track, ahead = 0.3) {
+  const two = pair(track);
+  if (!two) return [];
+  const { current, earlier, seconds } = two;
+  const torso = Math.max(20, torsoLength(current.joints));
+  return current.joints.map((now, i) => {
+    const before = earlier.joints[i];
+    if (!now || !before || distance(now, before) / seconds / torso < 0.5) return null;
+    return { from: now, to: { x: now.x + (now.x - before.x) / seconds * ahead,
+                              y: now.y + (now.y - before.y) / seconds * ahead } };
+  }).filter(Boolean);
+}
+
+const BONES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
+
+function drawBody(ctx, track, now, showJoints) {
+  const joints = track.samples.at(-1).joints, box = joints.box;
+  const red = now < track.alertUntil;
+  ctx.lineWidth = red ? 7 : 4;
+  ctx.strokeStyle = red ? 'red' : 'lime';
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  if (red) {
+    ctx.font = `bold ${Math.max(18, Math.round(ctx.canvas.width / 22))}px -apple-system, sans-serif`;
+    write(ctx, `Rule: ${track.rule}`, box.x + 6, Math.max(28, box.y + 28), 'white', 'red');
+  }
+  if (!showJoints) return;
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath();
+  for (const [i, j] of BONES) {
+    if (joints[i] && joints[j]) { ctx.moveTo(joints[i].x, joints[i].y); ctx.lineTo(joints[j].x, joints[j].y); }
+  }
+  ctx.stroke();
+  ctx.setLineDash([6, 6]); // dashed = prediction
+  ctx.strokeStyle = 'yellow';
+  ctx.fillStyle = 'yellow';
+  for (const { from, to } of predict(track)) {
+    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+    ctx.beginPath(); ctx.arc(to.x, to.y, 4, 0, 7); ctx.fill();
+  }
+  ctx.setLineDash([]);
+}
+
+// ---------- Eyes and pupils ----------
+// The face model gives six points around each eye. The pupil is estimated as the
+// middle of the darkest pixels inside that outline.
+function readEye(canvas, points) {
+  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  const x = Math.floor(Math.min(...xs)), y = Math.floor(Math.min(...ys));
+  const width = Math.ceil(Math.max(...xs)) - x, height = Math.ceil(Math.max(...ys)) - y;
+  if (width < 12 || height < 3) return { points, pupil: null, open: height / Math.max(width, 1) };
+  const pixels = canvas.getContext('2d').getImageData(x, y, width, height).data;
+  // Search only the inner part of the eye, so lashes and eyeliner are less likely to count
+  const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length;
+  const inner = points.map(p => ({ x: mx + (p.x - mx) * 0.7, y: my + (p.y - my) * 0.8 }));
+  const inside = (px, py) => inner.reduce((odd, a, i) => {
+    const b = inner[(i + 1) % inner.length];
+    return (a.y > py) !== (b.y > py) && px < (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x ? !odd : odd;
+  }, false);
+  const found = [];
+  for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) {
+    if (!inside(x + col + 0.5, y + row + 0.5)) continue;
+    const i = (row * width + col) * 4;
+    found.push({ x: x + col, y: y + row, light: pixels[i] + pixels[i + 1] + pixels[i + 2] });
+  }
+  found.sort((a, b) => a.light - b.light);
+  const dark = found.slice(0, Math.max(3, Math.round(found.length * 0.2)));
+  const pupil = dark.length ? { x: dark.reduce((t, p) => t + p.x, 0) / dark.length,
+                                y: dark.reduce((t, p) => t + p.y, 0) / dark.length } : null;
+  return { points, pupil, open: height / width,
+           across: pupil ? (pupil.x - Math.min(...xs)) / (Math.max(...xs) - Math.min(...xs)) : 0.5 };
+}
+
+function readEyes(canvas, face) {
+  if (face.detection.box.width < 90) return null; // too small to see pupils
+  const p = face.landmarks.positions;
+  const eyes = [readEye(canvas, p.slice(36, 42)), readEye(canvas, p.slice(42, 48))];
+  const open = (eyes[0].open + eyes[1].open) / 2;
+  const across = ((eyes[0].across ?? 0.5) + (eyes[1].across ?? 0.5)) / 2;
+  const text = open < 0.18 ? 'Eyes closed' : across < 0.42 ? 'Eyes: toward left' : across > 0.58 ? 'Eyes: toward right' : 'Eyes: center';
+  return { eyes, text };
+}
+
+function drawEyes(ctx, reading) {
+  for (const eye of reading.eyes) {
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'cyan';
+    ctx.beginPath();
+    eye.points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.closePath();
+    ctx.stroke();
+    if (eye.pupil && reading.text !== 'Eyes closed') {
+      ctx.fillStyle = 'magenta';
+      ctx.beginPath(); ctx.arc(eye.pupil.x, eye.pupil.y, Math.max(1.5, distance(eye.points[0], eye.points[3]) * 0.1), 0, 7); ctx.fill();
+    }
+  }
+}
+
 // Check a small copy of the current camera picture instead of the live video
 const frame = document.createElement('canvas');
 function grabFrame(video) {
@@ -365,42 +584,97 @@ function brighten(canvas) {
   ctx.globalCompositeOperation = 'source-over';
 }
 
+// ---------- Main loop ----------
+// Bodies are checked every round (movement is quick). Faces are checked about twice a second.
+let shown = [], lastFaces = 0, session = 0; // session changes when the camera is stopped
+
+async function checkFaces(picture) {
+  const m = matcher(); // only people saved with consent are in here
+  const task = faceapi.detectAllFaces(picture, options())
+    .withFaceLandmarks().withFaceExpressions().withAgeAndGender();
+  const faces = m ? await task.withFaceDescriptors() : await task;
+  const acting = $('acting').checked && poseModel && objectModel;
+  const result = [];
+  for (const face of faces) {
+    const best = m ? m.findBestMatch(face.descriptor) : null;
+    result.push({
+      box: face.detection.box,
+      name: best && best.label !== 'unknown' ? best.label : null,
+      feeling: mood(face.expressions),
+      doing: acting ? action(face.detection.box, isTalking(face)) : null,
+      years: await ageText(picture, face),
+      eyes: $('eyes').checked ? readEyes(picture, face) : null,
+    });
+  }
+  return result;
+}
+
 async function loop() {
+  if (!running) return;
+  const mine = session;
   const video = $('video'), canvas = $('overlay');
   try {
     if (!video.videoWidth) $('seen').textContent = 'Waiting for camera picture...';
     else {
-      if (!$('seen').textContent.startsWith('Faces')) $('seen').textContent = 'Looking... the first check can take a while.';
-      const m = matcher();
-      // Only run the slower recognition step when there is someone to look for
-      const task = faceapi.detectAllFaces(grabFrame(video), options())
-        .withFaceLandmarks().withFaceExpressions().withAgeAndGender();
+      if (!$('seen').textContent.startsWith('People')) $('seen').textContent = 'Looking... the first check can take a while.';
       const started = performance.now();
-      const slow = setTimeout(() => $('seen').textContent = 'Still checking after 20 seconds. This phone may be stuck.', 20000);
-      const faces = m ? await task.withFaceDescriptors() : await task;
-      clearTimeout(slow);
-      const acting = $('acting').checked && poseModel && objectModel;
-      if (acting && performance.now() - lastObjects > 2000) {
-        await scanObjects(frame);
+      const picture = grabFrame(video);
+      if (poseModel) {
+        await scanBodies(picture);
+        const now = performance.now();
+        updateTracks(bodies, now);
+        for (const t of tracks) if (t.seen === now) checkAlerts(t, now, +$('need').value, STRICTNESS[$('sense').value - 1]);
+      }
+      if ($('acting').checked && objectModel && performance.now() - lastObjects > 2500) {
+        await scanObjects(picture);
         lastObjects = performance.now();
       }
-      if (acting && performance.now() - lastPose > 250) {
-        lastPose = performance.now();
-        await scanBodies(frame);
+      if (performance.now() - lastFaces > 500) {
+        shown = await checkFaces(picture);
+        lastFaces = performance.now();
       }
-      $('seen').textContent = `Faces seen: ${faces.length} (${faceapi.tf.getBackend()}, ${Math.round(performance.now() - started)} ms)`;
-      canvas.width = frame.width;
-      canvas.height = frame.height;
-      for (const face of faces) {
-        const best = m ? m.findBestMatch(face.descriptor) : null;
-        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions),
-          acting ? action(face.detection.box, isTalking(face)) : null,
-          await ageText(frame, face));
+      if (running) {
+        canvas.width = picture.width;
+        canvas.height = picture.height;
+        const ctx = canvas.getContext('2d'), now = performance.now();
+        for (const t of tracks) if (now - t.seen < 600) drawBody(ctx, t, now, $('skeleton').checked);
+        for (const f of shown) {
+          drawFace(ctx, f.box, f.name, f.feeling, f.doing, f.years);
+          if (f.eyes && $('eyes').checked) {
+            drawEyes(ctx, f.eyes);
+            ctx.font = `bold ${Math.max(14, Math.round(canvas.width / 30))}px -apple-system, sans-serif`;
+            write(ctx, f.eyes.text, f.box.x, f.box.y + 20, 'cyan', 'black');
+          }
+        }
+        const people = Math.max(tracks.filter(t => now - t.seen < 600).length, shown.length);
+        $('seen').textContent = `People: ${people}, faces: ${shown.length} (${Math.round(now - started)} ms per check)`;
       }
     }
   } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
-  setTimeout(loop, 30); // short pause so the box keeps up with the face
+  if (running && mine === session) setTimeout(loop, 10);
 }
+
+// Turn the camera off and forget what was on screen
+function stopCamera() {
+  running = false;
+  session++;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  $('video').srcObject = null;
+  for (const c of [$('overlay'), frame]) c.width = c.width; // wipes the pictures
+  tracks = []; shown = []; poseHistory = []; ageTracks = []; mouths = [];
+  $('stop').disabled = $('flip').disabled = true;
+  $('seen').textContent = 'Camera off.';
+}
+$('stop').onclick = stopCamera;
+document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopCamera(); });
+
+const showSettings = () => {
+  $('senseText').textContent = ['very low', 'low', 'medium', 'high', 'very high'][$('sense').value - 1];
+  $('needText').textContent = $('need').value;
+};
+$('sense').oninput = $('need').oninput = showSettings;
+showSettings();
 
 $('start').onclick = openCamera;
 $('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; openCamera(); };
@@ -418,9 +692,9 @@ showPeople();
     await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
     await faceapi.nets.ageGenderNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 11) Loading actions...');
+    say('Ready. (version 12) Loading actions...');
     await loadActionModels();
-    say(poseModel && objectModel ? 'Ready. (version 11)' : `Ready. (version 11) Actions could not load: ${actionError}`);
+    say(poseModel && objectModel ? 'Ready. (version 12)' : `Ready. (version 12) Actions could not load: ${actionError}`);
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
