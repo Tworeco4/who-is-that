@@ -30,6 +30,7 @@
 <button id="start" disabled>Open camera</button>
 <button id="flip" disabled>Flip camera</button>
 <p id="seen"></p>
+<p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels.</small></p>
 <div id="stage">
   <video id="video" autoplay muted playsinline></video>
   <canvas id="overlay"></canvas>
@@ -118,23 +119,38 @@ async function openCamera() {
   if (!running) { running = true; loop(); }
 }
 
-// Every face gets a box: red with a name if it knows them, green if not
-function drawFace(canvas, box, name) {
+// A guess from the expression only, not what the person actually feels
+const MOODS = { neutral: 'neutral', happy: 'happy', sad: 'sad', angry: 'angry',
+  fearful: 'scared', disgusted: 'disgusted', surprised: 'surprised' };
+function mood(scores) {
+  const [top, score] = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
+  return score < 0.7 ? 'Mood unclear' : `Looks ${MOODS[top]}`;
+}
+
+// Every face gets a box and a mood guess: red with a name if it knows them, green if not
+function drawFace(canvas, box, name, feeling) {
   const ctx = canvas.getContext('2d');
   const size = Math.max(20, Math.round(canvas.width / 16));
+  const color = name ? 'red' : 'lime';
   ctx.lineWidth = Math.max(3, Math.round(canvas.width / 160));
-  ctx.strokeStyle = name ? 'red' : 'lime';
+  ctx.strokeStyle = color;
   ctx.strokeRect(box.x, box.y, box.width, box.height);
-  if (!name) return;
   ctx.font = `bold ${size}px -apple-system, sans-serif`;
-  const width = ctx.measureText(name).width;
-  const x = Math.max(4, Math.min(box.x, canvas.width - width - 4));
-  const y = box.y > size + 8 ? box.y - 8 : box.y + box.height + size;
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = 'white'; // outline so the red text is readable on any background
-  ctx.strokeText(name, x, y);
-  ctx.fillStyle = 'red';
-  ctx.fillText(name, x, y);
+  const write = (text, y, fill, outline) => {
+    const x = Math.max(4, Math.min(box.x, canvas.width - ctx.measureText(text).width - 4));
+    ctx.strokeStyle = outline;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, x, y);
+  };
+  let below = box.y + box.height + size;
+  if (name) {
+    const fitsAbove = box.y > size + 8;
+    write(name, fitsAbove ? box.y - 8 : below, 'red', 'white');
+    if (!fitsAbove) below += size + 4;
+  }
+  write(feeling, Math.min(below, canvas.height - 6), 'white', 'black');
 }
 
 // Check a small copy of the current camera picture instead of the live video
@@ -155,18 +171,18 @@ async function loop() {
       if (!$('seen').textContent.startsWith('Faces')) $('seen').textContent = 'Looking... the first check can take a while.';
       const m = matcher();
       // Only run the slower recognition step when there is someone to look for
-      const task = faceapi.detectAllFaces(grabFrame(video), options());
+      const task = faceapi.detectAllFaces(grabFrame(video), options())
+        .withFaceLandmarks().withFaceExpressions();
       const started = performance.now();
       const slow = setTimeout(() => $('seen').textContent = 'Still checking after 20 seconds. This phone may be stuck.', 20000);
-      const faces = m ? await task.withFaceLandmarks().withFaceDescriptors()
-        : (await task).map(detection => ({ detection }));
+      const faces = m ? await task.withFaceDescriptors() : await task;
       clearTimeout(slow);
       $('seen').textContent = `Faces seen: ${faces.length} (${faceapi.tf.getBackend()}, ${Math.round(performance.now() - started)} ms)`;
       canvas.width = frame.width;
       canvas.height = frame.height;
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
-        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null);
+        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions));
       }
     }
   } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
@@ -186,8 +202,9 @@ showPeople();
     await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
     await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
     await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
+    await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 5)');
+    say('Ready. (version 6)');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
