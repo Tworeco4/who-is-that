@@ -30,7 +30,7 @@
 <button id="start" disabled>Open camera</button>
 <button id="flip" disabled>Flip camera</button>
 <p id="seen"></p>
-<p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels.</small></p>
+<p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels. Ages are rough and often off by several years.</small></p>
 <label><input type="checkbox" id="acting" checked> Show actions (slower)</label>
 <div id="stage">
   <video id="video" autoplay muted playsinline></video>
@@ -131,7 +131,7 @@ function mood(scores) {
 }
 
 // Every face gets a box and a mood guess: red with a name if it knows them, green if not
-function drawFace(canvas, box, name, feeling, doing) {
+function drawFace(canvas, box, name, feeling, doing, years) {
   const ctx = canvas.getContext('2d');
   const size = Math.max(20, Math.round(canvas.width / 16));
   const color = name ? 'red' : 'lime';
@@ -153,10 +153,11 @@ function drawFace(canvas, box, name, feeling, doing) {
     write(name, fitsAbove ? box.y - 8 : below, 'red', 'white');
     if (!fitsAbove) below += size + 4;
   }
-  const y = Math.min(below, canvas.height - (doing ? size + 10 : 6)); // keep both lines on screen
+  const lines = [[feeling, 'white'], [doing, 'yellow'], [years, 'cyan']].filter(line => line[0]);
+  const gap = Math.round(size * 0.8);
+  const top = Math.min(below, canvas.height - gap * (lines.length - 1) - 6); // keep all lines on screen
   ctx.font = `bold ${Math.round(size * 0.7)}px -apple-system, sans-serif`; // smaller, to cut overlap
-  write(feeling, y, 'white', 'black');
-  if (doing) write(doing, y + Math.round(size * 0.8), 'yellow', 'black');
+  lines.forEach(([text, color], i) => write(text, top + gap * i, color, 'black'));
 }
 
 // Actions: a body model and an object model, combined with simple rules
@@ -236,6 +237,21 @@ function isTalking(face) {
   return recent.length >= 4 && Math.max(...recent) - Math.min(...recent) > 0.035;
 }
 
+// Single age guesses jump around, so use the middle value of the recent ones for each face
+let ageTracks = [];
+function ageText(box, age) {
+  const now = performance.now();
+  ageTracks = ageTracks.filter(t => now - t.time < 2000);
+  let track = ageTracks.find(t => Math.hypot(t.x - box.x, t.y - box.y) < box.width * 0.6);
+  if (!track) ageTracks.push(track = { ages: [] });
+  Object.assign(track, { x: box.x, y: box.y, time: now });
+  track.ages.push(age);
+  if (track.ages.length > 25) track.ages.shift();
+  if (track.ages.length < 5) return 'Age: checking...';
+  const middle = Math.round([...track.ages].sort((a, b) => a - b)[Math.floor(track.ages.length / 2)]);
+  return `Age about ${Math.max(0, middle - 5)}-${middle + 5}`;
+}
+
 // Check a small copy of the current camera picture instead of the live video
 const frame = document.createElement('canvas');
 function grabFrame(video) {
@@ -275,7 +291,7 @@ async function loop() {
       const m = matcher();
       // Only run the slower recognition step when there is someone to look for
       const task = faceapi.detectAllFaces(grabFrame(video), options())
-        .withFaceLandmarks().withFaceExpressions();
+        .withFaceLandmarks().withFaceExpressions().withAgeAndGender();
       const started = performance.now();
       const slow = setTimeout(() => $('seen').textContent = 'Still checking after 20 seconds. This phone may be stuck.', 20000);
       const faces = m ? await task.withFaceDescriptors() : await task;
@@ -291,7 +307,8 @@ async function loop() {
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
         drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null, mood(face.expressions),
-          acting ? action(face.detection.box, isTalking(face)) : null);
+          acting ? action(face.detection.box, isTalking(face)) : null,
+          ageText(face.detection.box, face.age));
       }
     }
   } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
@@ -312,10 +329,11 @@ showPeople();
     await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
     await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
     await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
+    await faceapi.nets.ageGenderNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 8) Loading actions...');
+    say('Ready. (version 9) Loading actions...');
     await loadActionModels();
-    say(poseModel && objectModel ? 'Ready. (version 8)' : 'Ready. (version 8) Actions could not load.');
+    say(poseModel && objectModel ? 'Ready. (version 9)' : 'Ready. (version 9) Actions could not load.');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
