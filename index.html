@@ -117,12 +117,12 @@ async function openCamera() {
   if (!running) { running = true; loop(); }
 }
 
-// Red box and name for people it knows, plain white box for everyone else
+// Every face gets a box: red with a name if it knows them, green if not
 function drawFace(canvas, box, name) {
   const ctx = canvas.getContext('2d');
   const size = Math.max(20, Math.round(canvas.width / 16));
   ctx.lineWidth = Math.max(3, Math.round(canvas.width / 160));
-  ctx.strokeStyle = name ? 'red' : 'white';
+  ctx.strokeStyle = name ? 'red' : 'lime';
   ctx.strokeRect(box.x, box.y, box.width, box.height);
   if (!name) return;
   ctx.font = `bold ${size}px -apple-system, sans-serif`;
@@ -142,12 +142,14 @@ async function loop() {
     if (!video.videoWidth) $('seen').textContent = 'Waiting for camera picture...';
     else {
       if (!$('seen').textContent.startsWith('Faces')) $('seen').textContent = 'Looking... the first check can take a while.';
-      const faces = await faceapi.detectAllFaces(video, options())
-        .withFaceLandmarks().withFaceDescriptors();
+      const m = matcher();
+      // Only run the slower recognition step when there is someone to look for
+      const task = faceapi.detectAllFaces(video, options());
+      const faces = m ? await task.withFaceLandmarks().withFaceDescriptors()
+        : (await task).map(detection => ({ detection }));
       $('seen').textContent = `Faces seen: ${faces.length}`;
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
-      const m = matcher();
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
         drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null);
