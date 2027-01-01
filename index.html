@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Is That</title>
+<style>
+  body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:16px;max-width:600px}
+  button,input{font-size:16px;padding:10px;margin:4px 0;box-sizing:border-box}
+  input[type=text]{width:100%}
+  #stage{position:relative;margin-top:8px}
+  video,canvas{width:100%;display:block}
+  canvas{position:absolute;top:0;left:0}
+  #status{font-weight:600}
+</style>
+</head>
+<body>
+<h2>Who Is That</h2>
+<p id="status">Loading face models...</p>
+
+<h3>1. Add a person</h3>
+<p>Only add people who said it's OK. Pick 3 to 5 clear photos with just their face in them.</p>
+<input type="text" id="name" placeholder="Their name">
+<input type="file" id="photos" accept="image/*" multiple>
+<button id="add" disabled>Add person</button>
+<ul id="people"></ul>
+<button id="clear">Delete everyone</button>
+
+<h3>2. Recognize</h3>
+<button id="start" disabled>Open camera</button>
+<button id="flip" disabled>Flip camera</button>
+<div id="stage">
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script>
+const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+const KEY = 'known-faces';
+const THRESHOLD = 0.5; // lower = stricter matching
+const $ = id => document.getElementById(id);
+const say = text => $('status').textContent = text;
+
+let people = {};
+try { people = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+let facing = 'environment', stream = null, running = false;
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(people)); }
+  catch (e) { say("Couldn't save. People will be forgotten when you close the page."); }
+}
+
+function showPeople() {
+  $('people').replaceChildren(...Object.keys(people).map(n => {
+    const li = document.createElement('li');
+    li.textContent = `${n} (${people[n].length} photos)`;
+    return li;
+  }));
+}
+
+function matcher() {
+  const known = Object.entries(people).map(([n, list]) =>
+    new faceapi.LabeledFaceDescriptors(n, list.map(d => new Float32Array(d))));
+  return known.length ? new faceapi.FaceMatcher(known, THRESHOLD) : null;
+}
+
+const options = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+
+$('add').onclick = async () => {
+  const name = $('name').value.trim();
+  const files = [...$('photos').files];
+  if (!name || !files.length) return say('Type a name and pick at least one photo.');
+  $('add').disabled = true;
+  const found = [];
+  for (const [i, file] of files.entries()) {
+    say(`Reading photo ${i + 1} of ${files.length}...`);
+    try {
+      const img = await faceapi.bufferToImage(file);
+      const faces = await faceapi.detectAllFaces(img, options())
+        .withFaceLandmarks().withFaceDescriptors();
+      if (faces.length === 1) found.push(Array.from(faces[0].descriptor));
+    } catch (e) { console.error(e); }
+  }
+  if (found.length) {
+    people[name] = [...(Object.hasOwn(people, name) ? people[name] : []), ...found];
+    say(`Added ${name} using ${found.length} of ${files.length} photos.`);
+    save();
+    showPeople();
+    $('name').value = '';
+    $('photos').value = '';
+  } else {
+    say('No usable face found. Use clear photos with exactly one face.');
+  }
+  $('add').disabled = false;
+};
+
+$('clear').onclick = () => {
+  if (!confirm('Delete everyone?')) return;
+  people = {};
+  save();
+  showPeople();
+};
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+  } catch (e) {
+    return say('Camera blocked. Allow camera access and make sure the address starts with https.');
+  }
+  $('video').srcObject = stream;
+  await $('video').play();
+  $('flip').disabled = false;
+  say('Camera on.');
+  if (!running) { running = true; loop(); }
+}
+
+async function loop() {
+  const video = $('video'), canvas = $('overlay');
+  try {
+    if (video.videoWidth) {
+      const faces = await faceapi.detectAllFaces(video, options())
+        .withFaceLandmarks().withFaceDescriptors();
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const m = matcher();
+      for (const face of faces) {
+        const best = m ? m.findBestMatch(face.descriptor) : null;
+        const label = best && best.label !== 'unknown' ? best.label : 'Unknown';
+        new faceapi.draw.DrawBox(face.detection.box, { label }).draw(canvas);
+      }
+    }
+  } catch (e) { console.error(e); }
+  setTimeout(loop, 150);
+}
+
+$('start').onclick = openCamera;
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; openCamera(); };
+
+showPeople();
+(async () => {
+  try {
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
+    await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
+    await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
+    $('add').disabled = $('start').disabled = false;
+    say('Ready.');
+  } catch (e) {
+    say("Couldn't load the face models. Check your internet and reload.");
+  }
+})();
+</script>
+</body>
+</html>
