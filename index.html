@@ -38,6 +38,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
 <script>
 const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+const WASM = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/';
 const KEY = 'known-faces';
 const THRESHOLD = 0.5; // lower = stricter matching
 const $ = id => document.getElementById(id);
@@ -136,6 +137,16 @@ function drawFace(canvas, box, name) {
   ctx.fillText(name, x, y);
 }
 
+// Check a small copy of the current camera picture instead of the live video
+const frame = document.createElement('canvas');
+function grabFrame(video) {
+  const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+  frame.width = Math.round(video.videoWidth * scale);
+  frame.height = Math.round(video.videoHeight * scale);
+  frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+  return frame;
+}
+
 async function loop() {
   const video = $('video'), canvas = $('overlay');
   try {
@@ -144,12 +155,15 @@ async function loop() {
       if (!$('seen').textContent.startsWith('Faces')) $('seen').textContent = 'Looking... the first check can take a while.';
       const m = matcher();
       // Only run the slower recognition step when there is someone to look for
-      const task = faceapi.detectAllFaces(video, options());
+      const task = faceapi.detectAllFaces(grabFrame(video), options());
+      const started = performance.now();
+      const slow = setTimeout(() => $('seen').textContent = 'Still checking after 20 seconds. This phone may be stuck.', 20000);
       const faces = m ? await task.withFaceLandmarks().withFaceDescriptors()
         : (await task).map(detection => ({ detection }));
-      $('seen').textContent = `Faces seen: ${faces.length}`;
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+      clearTimeout(slow);
+      $('seen').textContent = `Faces seen: ${faces.length} (${faceapi.tf.getBackend()}, ${Math.round(performance.now() - started)} ms)`;
+      canvas.width = frame.width;
+      canvas.height = frame.height;
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
         drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null);
@@ -165,11 +179,15 @@ $('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user';
 showPeople();
 (async () => {
   try {
+    // Run on the processor (WASM), which avoids graphics chip hangs on some phones
+    faceapi.tf.setWasmPaths(WASM);
+    if (!await faceapi.tf.setBackend('wasm').catch(() => false)) await faceapi.tf.setBackend('cpu');
+    await faceapi.tf.ready();
     await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
     await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
     await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
     $('add').disabled = $('start').disabled = false;
-    say('Ready.');
+    say('Ready. (version 5)');
   } catch (e) {
     say("Couldn't load the face models. Check your internet and reload.");
   }
