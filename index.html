@@ -116,6 +116,25 @@ async function openCamera() {
   if (!running) { running = true; loop(); }
 }
 
+// Red box and name for people it knows, plain white box for everyone else
+function drawFace(canvas, box, name) {
+  const ctx = canvas.getContext('2d');
+  const size = Math.max(20, Math.round(canvas.width / 16));
+  ctx.lineWidth = Math.max(3, Math.round(canvas.width / 160));
+  ctx.strokeStyle = name ? 'red' : 'white';
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  if (!name) return;
+  ctx.font = `bold ${size}px -apple-system, sans-serif`;
+  const width = ctx.measureText(name).width;
+  const x = Math.max(4, Math.min(box.x, canvas.width - width - 4));
+  const y = box.y > size + 8 ? box.y - 8 : box.y + box.height + size;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'white'; // outline so the red text is readable on any background
+  ctx.strokeText(name, x, y);
+  ctx.fillStyle = 'red';
+  ctx.fillText(name, x, y);
+}
+
 async function loop() {
   const video = $('video'), canvas = $('overlay');
   try {
@@ -127,12 +146,11 @@ async function loop() {
       const m = matcher();
       for (const face of faces) {
         const best = m ? m.findBestMatch(face.descriptor) : null;
-        const label = best && best.label !== 'unknown' ? best.label : 'Unknown';
-        new faceapi.draw.DrawBox(face.detection.box, { label }).draw(canvas);
+        drawFace(canvas, face.detection.box, best && best.label !== 'unknown' ? best.label : null);
       }
     }
   } catch (e) { console.error(e); }
-  setTimeout(loop, 150);
+  setTimeout(loop, 30); // short pause so the box keeps up with the face
 }
 
 $('start').onclick = openCamera;
