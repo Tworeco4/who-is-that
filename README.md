@@ -1,15 +1,15 @@
-# Who Is That (version 13)
+# Who Is That (version 14)
 
 A camera web app for iPhone Safari: https://tworeco4.github.io/who-is-that/
 
 It shows face outlines, IDs, names of people who agreed, eye and iris tracking, blinks, gaze,
-body boxes and movement rules. **It cannot tell whether anyone is lying**, and movement alone
+body boxes, movement rules and short-term movement prediction. **It cannot tell whether anyone is lying**, and movement alone
 cannot show intent or danger. It never contacts anyone or does anything on its own.
 
 ## Files
 | File | Job |
 |---|---|
-| `index.html` | Screen, names, smoothing, blink and gaze observations, movement rules, guessing game |
+| `index.html` | Screen, names, smoothing, blink and gaze observations, movement rules, prediction |
 | `eyes-worker.js` | Finds faces, outlines, eyes and irises (fast loop, in a Web Worker) |
 | `slow-worker.js` | Names (face number-codes), mood, age, bodies, objects (slower Web Worker) |
 | `models/` | MediaPipe face, mesh and iris models in TensorFlow.js form, plus body and object models |
@@ -18,7 +18,7 @@ MediaPipe's newer Face Landmarker package was considered. This version uses the 
 copies of MediaPipe's FaceMesh and Iris models, which could be tested while building.
 
 ## Setup
-Needs iOS 16.4 or later. Open the link in Safari and wait for **Ready. (version 13)**. The first
+Needs iOS 16.4 or later. Open the link in Safari and wait for **Ready. (version 14)**. The first
 load downloads the models, so use Wi-Fi. Tap **Start**, then **Allow**.
 If the camera is blocked: Settings, Apps, Safari, Camera, then reload.
 The app does not ask for the microphone.
@@ -30,13 +30,14 @@ The app does not ask for the microphone.
 - Colored outline and **#ID**: one per face. A face missing for more than about a second gets a new
   ID. A saved person gets their ID and color back once recognized.
 - **Stats**: eye direction, blinks per minute, and the last minute as graphs. Observations only.
-- **Game**: a speaker secretly picks truth or lie and friends guess. The camera judges nothing.
-- **Settings**: outlines, body boxes, joints and prediction (off at first), actions, alert sensitivity.
+- **Yellow arrows**: where a moving face or joint may be shortly, if it keeps going the same way.
+  A small arrow from an iris shows which way the eye is turned.
+- **Settings**: eye outlines, prediction, body boxes, joints, actions, alert sensitivity.
 
 ## Testing speed
 1. Open **Stats** and read the bottom line: eye updates per second and milliseconds.
 2. Note it with 1, 2, 3 and 5 faces. Under about 8 updates a second, quick blinks will be missed.
-3. If slow: turn off action guesses and body boxes in Settings, close other apps, let the phone cool.
+3. If slow: turn off action guesses, joints and body boxes in Settings, close other apps, let the phone cool.
 4. Use it for 5 minutes and check it does not slow down or reload.
 
 ## Testing several faces (only with people who agreed)
@@ -56,7 +57,7 @@ The app does not ask for the microphone.
 
 ## Testing movement rules
 **Never fall on purpose.** Wave, dance, squat and walk (should stay green), then a quick arm swing
-in empty space and a controlled step lunge (should turn red). Turn on "Joints" to see why.
+in empty space and a controlled step lunge (should turn red). Keep "Body joints" on to see why.
 
 ## What has been tested
 In a desktop Chromium browser with test photos and video: four moving faces kept their IDs through a
@@ -67,6 +68,7 @@ counted correctly. **Not tested on an iPhone or in Safari, or with real blinking
 - Up to 5 faces. Small, turned or covered faces may be missed, and eyes need a close face.
 - Crossing faces can swap IDs; a name can stay on the wrong face for a few seconds.
 - Gaze is the iris position inside the eye, not what someone is looking at. Up and down is weakest.
+- Predictions assume movement continues, so they miss stops and turns.
 - Mood, age, action and face matching can be wrong.
 - The camera stops when you leave the page.
 

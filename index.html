@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <!--
-  Who Is That (version 13): a camera web app that runs in the phone's browser.
-  index.html     the screen, names, smoothing, blink/gaze observations, movement rules, guessing game
+  Who Is That (version 14): a camera web app that runs in the phone's browser.
+  index.html     the screen, names, smoothing, blink/gaze observations, movement rules, motion prediction
   eyes-worker.js finds faces, outlines, eyes and irises (fast loop)
   slow-worker.js face number-codes, mood, age, bodies and objects (slower loop)
   Nothing is recorded or uploaded. Only names and face number-codes are saved, on this phone.
@@ -15,49 +15,95 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Who Is That</title>
 <style>
-  *{box-sizing:border-box}
+  :root{--cyan:#22e4ff;--violet:#8b5cff;--pink:#ff4fd8;--green:#3dffa0;--glass:rgba(13,17,32,.72);--line:rgba(140,180,255,.22);
+    --mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   [hidden]{display:none!important}
-  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;
+  html,body{margin:0;height:100%;overflow:hidden;background:#05070f;color:#eef3ff;
     font-family:-apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
-  #view{position:fixed;inset:0}
+  #view{position:fixed;inset:0;background:radial-gradient(circle at 50% 35%,#17204a 0,#070a16 55%,#03040a 100%)}
   #video,#overlay{position:absolute;inset:0;width:100%;height:100%}
   #video{object-fit:cover}
-  #top{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 8px);display:flex;
-    flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 12px}
-  #status,#alert{background:rgba(0,0,0,.6);border-radius:20px;padding:7px 14px;font-size:14px;text-align:center}
-  #alert{background:#d70015;font-weight:700}
-  #welcome{position:fixed;left:24px;right:24px;top:32%;text-align:center;color:#bbb;pointer-events:none}
-  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;align-items:center;
-    padding:10px 4px calc(env(safe-area-inset-bottom) + 10px);background:linear-gradient(transparent,rgba(0,0,0,.85))}
-  button{font:inherit;font-size:16px;color:#fff;background:#3a3a3c;border:0;border-radius:12px;padding:11px 14px;touch-action:manipulation}
-  button:disabled{opacity:.4}
-  #bar button{background:none;padding:2px;font-size:12px;min-width:54px;display:flex;flex-direction:column;align-items:center;gap:2px}
-  #bar button span{font-size:22px;line-height:26px}
-  #bar #start span{width:62px;height:62px;border-radius:50%;background:#fff;color:#000;line-height:62px;text-align:center}
-  #bar #start.on span{background:#ff453a;color:#fff}
-  .sheet{position:fixed;left:6px;right:6px;bottom:calc(env(safe-area-inset-bottom) + 100px);max-height:56%;overflow:auto;-webkit-overflow-scrolling:touch;
-    background:#1c1c1e;border-radius:18px;padding:0 16px 16px;z-index:2}
-  .sheet header{position:sticky;top:0;background:#1c1c1e;display:flex;justify-content:space-between;align-items:center;
-    margin:0 -16px;padding:10px 16px}
-  .sheet h2{font-size:18px;margin:0}
+  /* corner marks around the screen, and a scan line while searching */
+  #frame{position:fixed;inset:calc(env(safe-area-inset-top) + 6px) 8px calc(env(safe-area-inset-bottom) + 108px);pointer-events:none;
+    --c:rgba(34,228,255,.75);
+    background:linear-gradient(var(--c),var(--c)) 0 0/26px 2px,linear-gradient(var(--c),var(--c)) 0 0/2px 26px,
+      linear-gradient(var(--c),var(--c)) 100% 0/26px 2px,linear-gradient(var(--c),var(--c)) 100% 0/2px 26px,
+      linear-gradient(var(--c),var(--c)) 0 100%/26px 2px,linear-gradient(var(--c),var(--c)) 0 100%/2px 26px,
+      linear-gradient(var(--c),var(--c)) 100% 100%/26px 2px,linear-gradient(var(--c),var(--c)) 100% 100%/2px 26px;
+    background-repeat:no-repeat}
+  #scan{position:absolute;left:0;right:0;height:90px;top:0;opacity:0;border-bottom:2px solid var(--cyan);
+    background:linear-gradient(transparent,rgba(34,228,255,.22))}
+  body.searching #scan{opacity:1;animation:scan 2.2s linear infinite}
+  @keyframes scan{from{transform:translateY(-90px)}to{transform:translateY(72vh)}}
+  .glass{background:var(--glass);border:1px solid var(--line);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}
+  #top{position:fixed;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 14px);display:flex;flex-direction:column;gap:8px;pointer-events:none}
+  #hud{display:flex;gap:6px}
+  .chip{border-radius:12px;padding:6px 10px;min-width:58px;text-align:center}
+  .chip b{display:block;font:700 18px/1.1 var(--mono);color:var(--cyan)}
+  .chip small{display:block;font-size:9px;letter-spacing:.14em;color:#93a0c4}
+  #status{align-self:flex-start;display:flex;align-items:center;gap:8px;border-radius:20px;padding:6px 12px;font-size:13px}
+  #status:before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);animation:pulse 1.4s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  #alert{border-radius:12px;padding:10px 14px;font:700 13px var(--mono);letter-spacing:.04em;text-transform:uppercase;text-align:center;
+    background:linear-gradient(90deg,#ff1744,#ff5a36);box-shadow:0 0 24px rgba(255,23,68,.7);animation:pulse .8s infinite}
+  #welcome{position:fixed;left:28px;right:28px;top:22%;text-align:center;pointer-events:none}
+  #welcome svg{width:150px;height:150px}
+  #welcome .spin{transform-origin:75px 75px;animation:spin 9s linear infinite}
+  #welcome .back{animation-direction:reverse;animation-duration:6s}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #welcome h1{margin:14px 0 6px;font-size:30px;letter-spacing:.18em;
+    background:linear-gradient(90deg,var(--cyan),var(--violet),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
+  #welcome p{margin:6px 0;color:#93a0c4;font-size:14px;line-height:1.45}
+  button{font:inherit;font-size:15px;font-weight:600;color:#eef3ff;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:12px;padding:10px 14px;touch-action:manipulation}
+  button:active{transform:scale(.95)}
+  button:disabled{opacity:.35}
+  #bar{position:fixed;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 10px);display:flex;justify-content:space-around;align-items:center;height:78px;border-radius:28px;z-index:3}
+  #bar button{background:none;border:0;padding:4px;min-width:58px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#a9b6da;display:flex;flex-direction:column;align-items:center;gap:5px}
+  #bar button.open{color:var(--cyan);filter:drop-shadow(0 0 6px var(--cyan))}
+  #bar svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  #bar #start{margin-top:-34px;color:#eef3ff}
+  #start .ring{width:74px;height:74px;border-radius:50%;padding:4px;background:conic-gradient(var(--cyan),var(--violet),var(--pink),var(--cyan));box-shadow:0 0 26px rgba(139,92,255,.75)}
+  #start .core{width:100%;height:100%;border-radius:50%;background:#0b0f1f;display:flex;align-items:center;justify-content:center}
+  #start .core:after{content:"";border-left:20px solid #fff;border-top:12px solid transparent;border-bottom:12px solid transparent;margin-left:6px}
+  #start.on .core:after{width:22px;height:22px;border:0;margin:0;border-radius:5px;background:#ff3b6b}
+  #start.on .ring{animation:spin 3s linear infinite}
+  #start.on .core{animation:spin 3s linear infinite reverse}
+  .sheet.glass{background:rgba(13,17,32,.93)}
+  .sheet{position:fixed;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 98px);max-height:56%;overflow:auto;-webkit-overflow-scrolling:touch;
+    border-radius:24px;padding:0 14px 14px;z-index:2;animation:up .22s ease-out}
+  @keyframes up{from{transform:translateY(24px);opacity:0}}
+  .sheet header{position:sticky;top:0;z-index:1;background:#0d1120;display:flex;justify-content:space-between;align-items:center;margin:0 -14px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  .sheet h2{font-size:13px;letter-spacing:.2em;text-transform:uppercase;margin:0;color:var(--cyan)}
   .sheet p{line-height:1.4}
-  input[type=text],input[type=file]{width:100%;font-size:16px;padding:11px;margin:5px 0;border-radius:10px;border:0;background:#2c2c2e;color:#fff}
-  input[type=range]{width:100%}
+  input[type=text],input[type=file]{width:100%;font-size:16px;padding:12px;margin:5px 0;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:#fff}
+  input[type=file]{font-size:14px}
+  input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:46px;height:28px;border-radius:14px;margin:0;background:#2a3150;position:relative;transition:.2s}
+  input[type=checkbox]:after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s}
+  input[type=checkbox]:checked{background:linear-gradient(90deg,var(--cyan),var(--violet))}
+  input[type=checkbox]:checked:after{left:21px}
+  input[type=range]{width:100%;accent-color:var(--violet)}
   label{display:block;margin:10px 0}
+  label.switch{display:flex;justify-content:space-between;align-items:center;gap:12px}
   ul{padding:0;list-style:none}
   li{display:flex;gap:8px;align-items:center;margin:6px 0}
   li b{flex:1;font-weight:500}
-  .small{font-size:13px;color:#aaa}
-  .row{display:flex;gap:10px;margin:8px 0}
-  .row button{flex:1;padding:16px}
-  .card{background:#2c2c2e;border-radius:12px;padding:10px 12px;margin:8px 0}
-  .card h3{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:8px}
-  .dot{width:12px;height:12px;border-radius:50%;display:inline-block}
-  .card div{font-size:14px;margin:2px 0}
-  .card canvas{width:100%;height:44px;display:block;background:#1c1c1e;border-radius:6px;margin-top:2px}
-  .big{font-size:22px;font-weight:700;text-align:center}
-  a{color:#64d2ff}
-  summary{padding:10px 0}
+  .small{font-size:12.5px;color:#93a0c4}
+  .primary{width:100%;border:0;background:linear-gradient(90deg,#00b8e6,var(--violet));padding:13px}
+  .card{position:relative;background:rgba(255,255,255,.05);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:16px;padding:12px;margin:10px 0}
+  .card h3{margin:0 0 8px;font:700 15px var(--mono);color:var(--c)}
+  .tiles{display:grid;grid-template-columns:72px 1fr 1fr;gap:8px}
+  .tile{background:rgba(0,0,0,.35);border-radius:10px;padding:8px;min-height:72px}
+  .tile small,.label{display:block;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:#93a0c4}
+  .tile .rate{margin-top:4px;text-transform:none;letter-spacing:0;font-size:11px}
+  .tile b{display:block;font:700 15px/1.25 var(--mono);margin-top:6px}
+  .pad{position:relative;padding:0;background:rgba(0,0,0,.35) linear-gradient(var(--line),var(--line)) 50% 0/1px 100% no-repeat}
+  .pad i{position:absolute;width:12px;height:12px;border-radius:50%;margin:-6px 0 0 -6px;background:var(--c);box-shadow:0 0 12px var(--c);transition:left .25s,top .25s}
+  .pad:before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid var(--line)}
+  .card .extra{font-size:13px;color:#c5d0f0;margin:8px 0}
+  .card canvas{width:100%;height:46px;display:block;background:rgba(0,0,0,.35);border-radius:10px;margin:3px 0 8px}
+  a{color:var(--cyan)}
+  summary{padding:10px 0;color:#93a0c4;font-size:13px}
   details li{display:list-item;margin:0 0 8px 18px;list-style:decimal;line-height:1.35}
 </style>
 </head>
@@ -66,59 +112,54 @@
   <video id="video" autoplay muted playsinline></video>
   <canvas id="overlay"></canvas>
 </div>
-<div id="welcome">Tap <b>Start</b> to open the camera.<br><br><span class="small">Names show only for people who agreed to be added. Video is processed on this phone and never saved.</span></div>
+<div id="frame"><div id="scan"></div></div>
+<div id="welcome">
+  <svg viewBox="0 0 150 150" fill="none" stroke-linecap="round">
+    <circle class="spin" cx="75" cy="75" r="66" stroke="#22e4ff" stroke-width="2" stroke-dasharray="80 30 12 30"/>
+    <circle class="spin back" cx="75" cy="75" r="52" stroke="#8b5cff" stroke-width="3" stroke-dasharray="40 24"/>
+    <path d="M40 75q35-34 70 0q-35 34-70 0z" stroke="#eef3ff" stroke-width="2.5"/>
+    <circle cx="75" cy="75" r="11" stroke="#ff4fd8" stroke-width="4"/><circle cx="75" cy="75" r="3" fill="#fff"/>
+  </svg>
+  <h1>WHO IS THAT</h1>
+  <p>Live face, eye and movement tracking.</p>
+  <p class="small">Names show only for people who agreed. Video stays on this phone and is never saved.</p>
+</div>
 <div id="top">
-  <div id="status">Loading... (version 13)</div>
+  <div id="hud" hidden>
+    <div class="chip glass"><b id="nFaces">0</b><small>FACES</small></div>
+    <div class="chip glass"><b id="nBodies">0</b><small>BODIES</small></div>
+    <div class="chip glass"><b id="nRate">0</b><small>EYE FPS</small></div>
+  </div>
+  <div id="status" class="glass">Loading... (version 14)</div>
   <div id="alert" hidden></div>
 </div>
 
-<nav id="bar">
-  <button data-sheet="peopleSheet"><span>👥</span>People</button>
-  <button data-sheet="gameSheet"><span>🎲</span>Game</button>
-  <button id="start" disabled><span>▶</span><b id="startText">Start</b></button>
-  <button data-sheet="statsSheet"><span>📊</span>Stats</button>
-  <button id="flip" disabled><span>🔄</span>Flip</button>
-  <button data-sheet="settingsSheet"><span>⚙️</span>Settings</button>
+<nav id="bar" class="glass">
+  <button data-sheet="peopleSheet"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 010 6.500M18 14c2 .8 3.200 2.800 3.500 6"/></svg>People</button>
+  <button data-sheet="statsSheet"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Stats</button>
+  <button id="start" disabled><span class="ring"><span class="core"></span></span><b id="startText">Start</b></button>
+  <button id="flip" disabled><svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0114-3l2 2M20 4v4h-4M20 15a8 8 0 01-14 3l-2-2M4 20v-4h4"/></svg>Flip</button>
+  <button data-sheet="settingsSheet"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/></svg>Settings</button>
 </nav>
 
-<section class="sheet" id="peopleSheet" hidden>
+<section class="sheet glass" id="peopleSheet" hidden>
   <header><h2>People</h2><button class="close">Done</button></header>
   <p class="small">Only add someone who said it's OK. Pick 3 to 5 clear photos with just their face.</p>
   <input type="text" id="name" placeholder="Their name" autocomplete="off">
   <input type="file" id="photos" accept="image/*" multiple>
-  <label><input type="checkbox" id="consent"> This person agreed to be added</label>
-  <button id="add" disabled>Add person</button>
+  <label class="switch">This person agreed to be added<input type="checkbox" id="consent"></label>
+  <button id="add" class="primary" disabled>Add person</button>
   <p id="addStatus"></p>
   <ul id="people"></ul>
   <button id="clear">Delete everyone</button>
 </section>
 
-<section class="sheet" id="statsSheet" hidden>
-  <header><h2>Observations</h2><button class="close">Hide</button></header>
-  <p class="small">Measurements only. They don't show honesty, attention or intent.</p>
+<section class="sheet glass" id="statsSheet" hidden>
+  <header><h2>Live readings</h2><button class="close">Hide</button></header>
   <div id="cards"></div>
   <p class="small" id="speed"></p>
-</section>
-
-<section class="sheet" id="gameSheet" hidden>
-  <header><h2>Truth or lie game</h2><button class="close">Done</button></header>
-  <p class="small">A party game. The camera does not judge anyone: the answer is whatever the speaker secretly picks.</p>
-  <div id="pick">
-    <p class="big">Speaker: pick in secret</p>
-    <div class="row"><button data-pick="true">I'll tell the truth</button><button data-pick="false">I'll lie</button></div>
-  </div>
-  <div id="guess" hidden>
-    <p class="big">Say it out loud.<br>Friends: truth or lie?</p>
-    <div class="row"><button data-guess="true">Truth</button><button data-guess="false">Lie</button></div>
-  </div>
-  <div id="reveal" hidden>
-    <p class="big" id="revealText"></p>
-    <div class="row"><button id="again">Next round</button></div>
-  </div>
-  <p id="score" class="small"></p>
-  <button id="resetScore">Reset score</button>
   <details>
-    <summary>Why there's no lie detector</summary>
+    <summary>Why there's no truth or lie reading</summary>
     <p class="small">Research does not support telling lies from eye or body movements.</p>
     <ol class="small">
       <li><a href="https://pubmed.ncbi.nlm.nih.gov/12555795/">DePaulo et al. 2003</a>: many behaviors had weak links to lying, or none.</li>
@@ -135,12 +176,13 @@
   </details>
 </section>
 
-<section class="sheet" id="settingsSheet" hidden>
+<section class="sheet glass" id="settingsSheet" hidden>
   <header><h2>Settings</h2><button class="close">Done</button></header>
-  <label><input type="checkbox" id="eyes" checked> Eye and iris outlines</label>
-  <label><input type="checkbox" id="bodiesOn" checked> Body boxes and movement alerts</label>
-  <label><input type="checkbox" id="skeleton"> Joints and predicted movement</label>
-  <label><input type="checkbox" id="acting" checked> Action guesses (slower)</label>
+  <label class="switch">Iris outlines and eye direction<input type="checkbox" id="eyes" checked></label>
+  <label class="switch">Movement prediction<input type="checkbox" id="predict" checked></label>
+  <label class="switch">Body boxes and movement alerts<input type="checkbox" id="bodiesOn" checked></label>
+  <label class="switch">Body joints<input type="checkbox" id="skeleton" checked></label>
+  <label class="switch">Action guesses (slower)<input type="checkbox" id="acting" checked></label>
   <label>Alert sensitivity: <b id="senseText"></b><input type="range" id="sense" min="1" max="5" value="3"></label>
   <label>Checks in a row before red: <b id="needText"></b><input type="range" id="need" min="1" max="5" value="2"></label>
   <p class="small">A red box only means a movement rule matched. It does not show intent or danger. This app never contacts anyone or does anything on its own.</p>
@@ -148,7 +190,7 @@
 </section>
 
 <script>
-const VERSION = 13;
+const VERSION = 14;
 const KEY = 'known-faces', AGREED = 'agreed-names';
 const THRESHOLD = 0.5; // face matching: lower = stricter
 const NAME_LASTS_MS = 4000; // a name must be re-confirmed this often
@@ -252,7 +294,7 @@ function newFace(time) {
   const color = freeColor();
   return { number: nextNumber++, color, name: null, nameSeen: 0, misses: 0, seen: time, filters: [], target: [], drawn: [],
            eyes: 0, opens: [], closedAt: null, watched: 0, blinks: [], gazeH: oneEuro(1, 0.01), gazeV: oneEuro(1, 0.01),
-           gaze: null, history: [], ages: [], mouths: [], mood: '', age: '', doing: '', turn: 0.5, width: 0 };
+           gaze: null, trail: [], history: [], ages: [], mouths: [], mood: '', age: '', doing: '', turn: 0.5, width: 0 };
 }
 
 function forgetNames() { for (const f of faces.values()) f.name = null; nameStyle.clear(); }
@@ -273,7 +315,7 @@ function updateFace(f, data, time) {
   const dt = Math.min(time - f.seen, 500);
   f.seen = time;
   f.turn = data.turn;
-  if (data.regained) { f.name = null; f.closedAt = null; } // lost and found: check who it is again
+  if (data.regained) { f.name = null; f.closedAt = null; f.trail = []; } // lost and found: check who it is again
 
   // Smooth every outline point
   const flat = [...data.oval.flat(), ...data.eyes.flatMap(e => [...e.outline.flat(), ...e.iris])];
@@ -282,6 +324,9 @@ function updateFace(f, data, time) {
   f.radius = data.eyes.map(e => e.radius);
   const xs = data.oval.map(p => p[0]);
   f.width = Math.max(...xs) - Math.min(...xs);
+  const ys = data.oval.map(p => p[1]);
+  f.trail = [...f.trail.filter(s => time - s.time < 1200), { time, width: f.width,
+    x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }];
 
   if (data.eyes.length !== 2) { f.gaze = null; f.closedAt = null; return; }
   f.watched += dt;
@@ -311,6 +356,23 @@ function updateFace(f, data, time) {
 }
 
 const mirrored = () => facing === 'user';
+const AHEAD = 0.5; // seconds to look ahead
+
+// How a face is moving right now. Speeds are in face widths per second.
+function motion(f) {
+  const now = f.trail.at(-1), before = now && [...f.trail].reverse().find(s => now.time - s.time >= 250);
+  if (!before) return null;
+  const seconds = (now.time - before.time) / 1000, video = $('video');
+  const tall = video.videoHeight / (video.videoWidth || 1) || 1;
+  const vx = (now.x - before.x) / seconds, vy = (now.y - before.y) / seconds;
+  const side = vx / now.width, drop = vy * tall / now.width, growth = (now.width / before.width - 1) / seconds;
+  const words = [];
+  if (Math.abs(side) > 0.4) words.push((side > 0) !== mirrored() ? 'right' : 'left');
+  if (Math.abs(drop) > 0.4) words.push(drop > 0 ? 'down' : 'up');
+  if (growth > 0.25) words.push('closer'); else if (growth < -0.2) words.push('away');
+  return { x: now.x, y: now.y, toX: now.x + vx * AHEAD, toY: now.y + vy * AHEAD,
+           fast: Math.hypot(side, drop) > 0.4, text: words.length ? words.join(', ') : 'still' };
+}
 function gazeText(f) {
   if (f.closedAt !== null && performance.now() - f.closedAt > 500) return 'Eyes closed';
   if (!f.gaze) return 'Eyes: move closer';
@@ -612,15 +674,44 @@ function closedCurve(ctx, points) {
   ctx.closePath();
 }
 
-function pill(ctx, text, x, y, fill, color) {
+function pill(ctx, text, x, y, fill, color, edge) {
   const width = ctx.measureText(text).width + 16;
   ctx.fillStyle = fill;
   ctx.beginPath();
-  ctx.roundRect ? ctx.roundRect(x, y, width, 26, 13) : ctx.rect(x, y, width, 26);
+  ctx.roundRect ? ctx.roundRect(x, y, width, 24, 7) : ctx.rect(x, y, width, 24);
   ctx.fill();
+  if (edge) { ctx.strokeStyle = edge; ctx.lineWidth = 1; ctx.stroke(); }
   ctx.fillStyle = color;
-  ctx.fillText(text, x + 8, y + 18);
+  ctx.fillText(text, x + 8, y + 17);
   return width;
+}
+
+// A neon line: wide faint strokes under a thin bright one (much faster than canvas shadows)
+function glow(ctx, color, width) {
+  for (const [extra, alpha] of [[8, 0.13], [3.5, 0.28], [0, 1]]) {
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = width + extra;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function dot(ctx, [x, y], radius, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, radius, 0, 7); ctx.fill();
+}
+
+function arrow(ctx, from, to, color) {
+  const angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath(); ctx.moveTo(...from); ctx.lineTo(...to); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  for (const turn of [2.6, -2.6]) { ctx.moveTo(...to); ctx.lineTo(to[0] + 10 * Math.cos(angle + turn), to[1] + 10 * Math.sin(angle + turn)); }
+  ctx.stroke();
 }
 
 function drawFace(ctx, f, ease) {
@@ -630,34 +721,64 @@ function drawFace(ctx, f, ease) {
   let at = 0;
   const take = n => Array.from({ length: n }, () => place(f.drawn[at++], f.drawn[at++]));
   const oval = take(36), { color, number } = style(f);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.shadowColor = 'rgba(0,0,0,.6)';
-  ctx.shadowBlur = 4;
+  const now = performance.now();
   closedCurve(ctx, oval);
-  ctx.stroke();
-  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 0.07; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+  glow(ctx, color, 2);
+  oval.forEach((p, i) => { if (i % 3 === 0) dot(ctx, p, 2.2, '#fff'); });
+  // a bright segment that travels around the outline
+  ctx.setLineDash([36, 400]);
+  ctx.lineDashOffset = -now / 4;
+  closedCurve(ctx, oval);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.setLineDash([]);
+
   for (let e = 0; e < f.eyes; e++) {
-    const outline = take(16), [centre] = take(1);
+    const outline = take(16), iris = at, [centre] = take(1);
     if (!$('eyes').checked) continue;
-    ctx.lineWidth = 1.5;
     closedCurve(ctx, outline);
-    ctx.stroke();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.stroke();
     if (f.closedAt !== null) continue;
-    ctx.beginPath(); ctx.arc(...centre, f.radius[e] * view.width, 0, 7); ctx.stroke();
-    ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(...centre, 2, 0, 7); ctx.fill();
+    const radius = Math.max(3, f.radius[e] * view.width);
+    ctx.beginPath(); ctx.arc(...centre, radius, 0, 7); glow(ctx, color, 1.5);
+    dot(ctx, centre, 2, '#fff');
+    // direction the eye is turned, drawn as a short ray
+    if (!f.gaze) continue;
+    const dx = f.gaze.h - 0.5, dy = f.gaze.v;
+    if (Math.hypot(dx, dy) < 0.06) continue;
+    const video = $('video'), wide = video.videoWidth / (video.videoHeight || 1);
+    const end = place(f.drawn[iris] + dx * f.width * 1.6, f.drawn[iris + 1] + dy * f.width * 1.6 * wide);
+    arrow(ctx, centre, end, color);
   }
+
+  // Where this face is heading in the next half second
+  const move = $('predict').checked && motion(f);
+  if (move && move.fast) {
+    const from = place(move.x, move.y), to = place(move.toX, move.toY);
+    arrow(ctx, from, to, '#ffe14d');
+    ctx.setLineDash([3, 6]);
+    ctx.globalAlpha = 0.6;
+    ctx.beginPath(); ctx.arc(...to, f.width * view.width / 2, 0, 7); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    f.trail.forEach((s, i) => i ? ctx.lineTo(...place(s.x, s.y)) : ctx.moveTo(...place(s.x, s.y)));
+    ctx.stroke();
+  }
+
+  // Label: ID in the face's color, then the name (saved and agreed) or "Unknown"
   const across = oval.reduce((s, p) => s + p[0], 0) / oval.length;
   if (across < 0 || across > view.screen) return;
-  // Label: ID in the face's color, then the name (saved and agreed) or "Unknown"
-  ctx.font = 'bold 15px -apple-system, sans-serif';
-  const top = Math.min(...oval.map(p => p[1])), middle = across;
-  const label = f.name || 'Unknown', tag = `#${number}`;
+  ctx.font = 'bold 13px ui-monospace, Menlo, monospace';
+  const top = Math.min(...oval.map(p => p[1]));
+  const label = f.name || 'UNKNOWN', tag = `ID ${String(number).padStart(2, '0')}`;
   const total = ctx.measureText(tag).width + ctx.measureText(label).width + 36;
-  const x = Math.max(4, Math.min(middle - total / 2, view.screen - total - 4)), y = Math.max(52, top - 34);
-  const used = pill(ctx, tag, x, y, color, '#000');
-  pill(ctx, label, x + used + 4, y, f.name ? '#fff' : 'rgba(0,0,0,.65)', f.name ? '#d70015' : '#fff');
+  const x = Math.max(6, Math.min(across - total / 2, view.screen - total - 6)), y = Math.max(132, top - 42);
+  ctx.strokeStyle = color; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(across, y + 24); ctx.lineTo(across, top); ctx.stroke();
+  const used = pill(ctx, tag, x, y, color, '#05070f');
+  pill(ctx, label, x + used + 3, y, f.name ? '#fff' : 'rgba(9,12,24,.85)', f.name ? '#d70015' : '#fff', color);
 }
 
 const BONES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
@@ -667,28 +788,30 @@ function drawBody(ctx, track, now) {
   const red = now < track.alertUntil;
   const map = p => place(p.x / bodySize.width, p.y / bodySize.height);
   const a = map(box), b = map({ x: box.x + box.width, y: box.y + box.height });
-  ctx.lineWidth = red ? 6 : 2;
-  ctx.strokeStyle = red ? '#ff2d20' : '#30d158';
-  ctx.strokeRect(Math.min(a[0], b[0]), a[1], Math.abs(b[0] - a[0]), b[1] - a[1]);
+  const left = Math.min(a[0], b[0]), right = Math.max(a[0], b[0]), top = a[1], bottom = b[1];
+  const color = red ? '#ff2d55' : '#3dffa0', arm = Math.min(28, (right - left) / 4);
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.35; ctx.lineWidth = 1; ctx.strokeRect(left, top, right - left, bottom - top); ctx.globalAlpha = 1;
+  ctx.beginPath(); // bright corners
+  for (const [x, y, sx, sy] of [[left, top, 1, 1], [right, top, -1, 1], [left, bottom, 1, -1], [right, bottom, -1, -1]]) {
+    ctx.moveTo(x + sx * arm, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * arm);
+  }
+  glow(ctx, color, red ? 5 : 2.5);
   if (red) {
-    ctx.font = 'bold 16px -apple-system, sans-serif';
-    pill(ctx, `Rule: ${track.rule}`, Math.max(4, Math.min(a[0], b[0])), Math.max(90, a[1] + 6), '#d70015', '#fff');
+    ctx.font = 'bold 13px ui-monospace, Menlo, monospace';
+    pill(ctx, `RULE: ${track.rule.toUpperCase()}`, Math.max(6, left), Math.max(132, top + 8), '#ff1744', '#fff');
   }
-  if (!$('skeleton').checked) return;
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,255,255,.8)';
-  ctx.beginPath();
-  for (const [i, j] of BONES) {
-    if (joints[i] && joints[j]) { ctx.moveTo(...map(joints[i])); ctx.lineTo(...map(joints[j])); }
+  const line = (from, to) => { ctx.moveTo(...map(from)); ctx.lineTo(...map(to)); };
+  if ($('skeleton').checked) {
+    ctx.beginPath();
+    for (const [i, j] of BONES) if (joints[i] && joints[j]) line(joints[i], joints[j]);
+    glow(ctx, red ? '#ff2d55' : '#8b5cff', 2);
+    for (let i = 5; i < 17; i++) if (joints[i]) dot(ctx, map(joints[i]), 3, '#fff');
   }
-  ctx.stroke();
-  ctx.setLineDash([6, 6]); // dashed = prediction
-  ctx.strokeStyle = ctx.fillStyle = '#ffd60a';
-  for (const { from, to } of predict(track)) {
-    ctx.beginPath(); ctx.moveTo(...map(from)); ctx.lineTo(...map(to)); ctx.stroke();
-    ctx.beginPath(); ctx.arc(...map(to), 4, 0, 7); ctx.fill();
+  if ($('predict').checked) for (const { from, to } of predict(track)) {
+    arrow(ctx, map(from), map(to), '#ffe14d');
+    dot(ctx, map(to), 3.5, '#ffe14d');
   }
-  ctx.setLineDash([]);
 }
 
 // ---------- Stats panel ----------
@@ -696,21 +819,29 @@ const cards = new Map();
 function makeCard() {
   const el = document.createElement('div');
   el.className = 'card';
-  el.innerHTML = '<h3><span class="dot"></span><span></span></h3><div></div><div></div><div class="small">Eyes left to right, last minute</div><canvas width="600" height="88"></canvas><div class="small">Blinks counted in the last minute</div><canvas width="600" height="88"></canvas>';
+  el.innerHTML = `<h3></h3>
+    <div class="tiles">
+      <div class="tile pad"><i></i></div>
+      <div class="tile"><small>Eyes</small><b class="eye"></b><small class="rate"></small></div>
+      <div class="tile"><small>Heading</small><b class="head"></b></div>
+    </div>
+    <div class="extra"></div>
+    <span class="label">Eyes left to right, last minute</span><canvas class="gaze" width="600" height="92"></canvas>
+    <span class="label">Blinks counted, last minute</span><canvas class="blink" width="600" height="92"></canvas>`;
   return el;
 }
 
-function graph(canvas, history, value, max, now) {
+function graph(canvas, history, value, max, now, color) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = '#64d2ff';
-  ctx.lineWidth = 3;
+  if (!history.length) return;
+  const points = history.map(s => [canvas.width * (1 - (now - s.time) / 60000),
+    canvas.height - 8 - (canvas.height - 16) * value(s) / max]);
   ctx.beginPath();
-  history.forEach((s, i) => {
-    const x = canvas.width * (1 - (now - s.time) / 60000), y = canvas.height - 6 - (canvas.height - 12) * value(s) / max;
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-  });
-  ctx.stroke();
+  points.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p));
+  ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.stroke();
+  ctx.lineTo(points.at(-1)[0], canvas.height); ctx.lineTo(points[0][0], canvas.height);
+  ctx.globalAlpha = 0.18; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
 }
 
 function showStats(visible) {
@@ -718,17 +849,23 @@ function showStats(visible) {
   for (const [f, el] of cards) if (!visible.includes(f)) { el.remove(); cards.delete(f); }
   for (const f of visible) {
     if (!cards.has(f)) { cards.set(f, makeCard()); $('cards').append(cards.get(f)); }
-    const [title, eyes, other, , gaze, , blinks] = cards.get(f).children, { color, number } = style(f);
-    title.children[0].style.background = color;
-    title.children[1].textContent = `#${number} ${f.name || 'Unknown'}`;
-    eyes.textContent = `${gazeText(f)} · ${blinkText(f)}`;
-    other.textContent = [f.mood, f.age, f.doing].filter(Boolean).join(' · ');
-    graph(gaze, f.history, s => mirrored() ? 1 - s.h : s.h, 1, now);
-    graph(blinks, f.history, s => s.blinks, Math.max(10, ...f.history.map(s => s.blinks)), now);
+    const el = cards.get(f), find = c => el.querySelector(c), { color, number } = style(f);
+    el.style.setProperty('--c', color);
+    find('h3').textContent = `ID ${String(number).padStart(2, '0')} · ${f.name || 'Unknown'}`;
+    const h = f.gaze ? (mirrored() ? 1 - f.gaze.h : f.gaze.h) : 0.5, v = f.gaze ? f.gaze.v : 0;
+    const within = x => Math.max(8, Math.min(92, x));
+    find('.pad i').style.left = `${within(50 + (h - 0.5) * 250)}%`;
+    find('.pad i').style.top = `${within(50 + v * 300)}%`;
+    find('.eye').textContent = gazeText(f).replace('Eyes: ', '').replace('Eyes ', '');
+    find('.rate').textContent = blinkText(f);
+    find('.head').textContent = motion(f)?.text || '...';
+    find('.extra').textContent = [f.mood, f.age, f.doing].filter(Boolean).join(' · ');
+    graph(find('.gaze'), f.history, s => mirrored() ? 1 - s.h : s.h, 1, now, color);
+    graph(find('.blink'), f.history, s => s.blinks, Math.max(10, ...f.history.map(s => s.blinks)), now, color);
   }
   const perSecond = eyeTimes.length / 3;
   $('speed').textContent = `Eye tracking: ${perSecond.toFixed(1)} updates/s, ${Math.round(eyesMs)} ms each. Bodies and names: ${Math.round(slowMs)} ms per pass.` +
-    (perSecond && perSecond < 8 ? ' Too slow to count every blink.' : '');
+    (perSecond && perSecond < 8 ? ' Too slow to count every blink.' : '') + ' Readings do not show honesty or intent.';
 }
 
 // ---------- Camera and main loop ----------
@@ -797,7 +934,12 @@ function render(now) {
   if (now - lastPanel > 300) {
     lastPanel = now;
     const visible = [...faces.values()].filter(f => now - f.seen < 1500);
-    say(problem || eyeError || (!eyeTimes.length ? 'Looking... the first check can take a while.' : `Faces: ${visible.length}`));
+    say(problem || eyeError || (!eyeTimes.length ? 'Scanning... the first check takes a while'
+      : visible.length ? `Tracking ${visible.length} ${visible.length === 1 ? 'face' : 'faces'}` : 'Scanning for faces'));
+    document.body.classList.toggle('searching', !visible.length);
+    $('nFaces').textContent = visible.length;
+    $('nBodies').textContent = $('bodiesOn').checked ? liveBodies.length : '-';
+    $('nRate').textContent = Math.round(eyeTimes.length / 3);
     if (!$('statsSheet').hidden) showStats(visible);
   }
 }
@@ -816,8 +958,8 @@ async function openCamera() {
   await $('video').play();
   $('flip').disabled = false;
   $('welcome').hidden = true;
+  $('hud').hidden = false;
   $('start').classList.add('on');
-  $('start').firstElementChild.textContent = '■';
   $('startText').textContent = 'Stop';
   if (!running) { running = true; requestAnimationFrame(render); }
 }
@@ -839,9 +981,10 @@ function stopCamera() {
   $('video').srcObject = null;
   forgetScene();
   $('flip').disabled = true;
-  $('welcome').hidden = false;
+  $('welcome').hidden = !!document.querySelector('.sheet:not([hidden])');
+  $('hud').hidden = true;
+  document.body.classList.remove('searching');
   $('start').classList.remove('on');
-  $('start').firstElementChild.textContent = '▶';
   $('startText').textContent = 'Start';
   cards.forEach(el => el.remove());
   cards.clear();
@@ -854,11 +997,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && str
 
 // ---------- Panels ----------
 const sheets = [...document.querySelectorAll('.sheet')];
-function openSheet(id) {
-  for (const s of sheets) s.hidden = s.id !== id || !s.hidden;
+function showSheet(id) {
+  for (const s of sheets) s.hidden = s.id !== id;
+  for (const b of document.querySelectorAll('[data-sheet]')) b.classList.toggle('open', b.dataset.sheet === id);
+  $('welcome').hidden = !!id || running;
 }
-for (const b of document.querySelectorAll('[data-sheet]')) b.onclick = () => openSheet(b.dataset.sheet);
-for (const b of document.querySelectorAll('.close')) b.onclick = () => sheets.forEach(s => s.hidden = true);
+for (const b of document.querySelectorAll('[data-sheet]')) b.onclick = () => showSheet($(b.dataset.sheet).hidden ? b.dataset.sheet : null);
+for (const b of document.querySelectorAll('.close')) b.onclick = () => showSheet(null);
 
 // ---------- Adding people ----------
 const enroll = bitmap => new Promise(done => {
@@ -900,22 +1045,6 @@ $('clear').onclick = () => {
   save();
   showPeople();
 };
-
-// ---------- Truth or lie: a guessing game. The speaker, not the camera, knows the answer. ----------
-let secret = null, right = 0, rounds = 0;
-const step = name => ['pick', 'guess', 'reveal'].forEach(id => $(id).hidden = id !== name);
-const showScore = () => $('score').textContent = rounds ? `Friends guessed right ${right} of ${rounds}.` : '';
-for (const b of document.querySelectorAll('[data-pick]')) b.onclick = () => { secret = b.dataset.pick; step('guess'); };
-for (const b of document.querySelectorAll('[data-guess]')) b.onclick = () => {
-  const won = b.dataset.guess === secret;
-  rounds++; right += won;
-  $('revealText').textContent = `${won ? 'Right!' : 'Fooled!'} The speaker picked ${secret === 'true' ? 'TRUTH' : 'LIE'}.`;
-  secret = null;
-  step('reveal');
-  showScore();
-};
-$('again').onclick = () => step('pick');
-$('resetScore').onclick = () => { right = rounds = 0; secret = null; step('pick'); showScore(); };
 
 const showSettings = () => {
   $('senseText').textContent = ['very low', 'low', 'medium', 'high', 'very high'][$('sense').value - 1];
