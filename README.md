@@ -1,88 +1,99 @@
-# Who Is That
+# Who Is That (version 13)
 
-A camera web app for iPhone. Open it at https://tworeco4.github.io/who-is-that/
+A camera web app for iPhone Safari: https://tworeco4.github.io/who-is-that/
 
-**Movement alone cannot prove intent or danger.** A red box only means a simple rule matched.
-The app never contacts anyone, sounds an alarm or does anything on its own.
+It shows face outlines, IDs, names of people who agreed, eye and iris tracking, blinks, gaze,
+body boxes and movement rules. **It cannot tell whether anyone is lying**, and movement alone
+cannot show intent or danger. It never contacts anyone or does anything on its own.
+
+## Files
+| File | Job |
+|---|---|
+| `index.html` | Screen, names, smoothing, blink and gaze observations, movement rules, guessing game |
+| `eyes-worker.js` | Finds faces, outlines, eyes and irises (fast loop, in a Web Worker) |
+| `slow-worker.js` | Names (face number-codes), mood, age, bodies, objects (slower Web Worker) |
+| `models/` | MediaPipe face, mesh and iris models in TensorFlow.js form, plus body and object models |
+
+MediaPipe's newer Face Landmarker package was considered. This version uses the TensorFlow.js
+copies of MediaPipe's FaceMesh and Iris models, which could be tested while building.
 
 ## Setup
-1. Open the link in Safari. Check the top says **Ready. (version 12)**.
-2. Add people who agreed: name, 3 to 5 photos, tick the consent box, **Add person**.
-3. Tap **Open camera** and allow access. Prop the phone so it stays still.
-4. Optional: Safari's Share button, then **Add to Home Screen**.
-
-## Camera permission
-Tap **Allow** when Safari asks. If you blocked it: Settings, Apps, Safari, Camera
-(older iOS: Settings, Safari, Camera), choose **Ask** or **Allow**, then reload.
+Needs iOS 16.4 or later. Open the link in Safari and wait for **Ready. (version 13)**. The first
+load downloads the models, so use Wi-Fi. Tap **Start**, then **Allow**.
+If the camera is blocked: Settings, Apps, Safari, Camera, then reload.
 The app does not ask for the microphone.
 
-## What you see
-| On screen | Meaning |
+**People** adds someone: name, 3 to 5 photos, consent box. People saved before version 12 show as
+"Unknown" until you tap **They agreed** (only if they did).
+
+## The screen
+- Colored outline and **#ID**: one per face. A face missing for more than about a second gets a new
+  ID. A saved person gets their ID and color back once recognized.
+- **Stats**: eye direction, blinks per minute, and the last minute as graphs. Observations only.
+- **Game**: a speaker secretly picks truth or lie and friends guess. The camera judges nothing.
+- **Settings**: outlines, body boxes, joints and prediction (off at first), actions, alert sensitivity.
+
+## Testing speed
+1. Open **Stats** and read the bottom line: eye updates per second and milliseconds.
+2. Note it with 1, 2, 3 and 5 faces. Under about 8 updates a second, quick blinks will be missed.
+3. If slow: turn off action guesses and body boxes in Settings, close other apps, let the phone cool.
+4. Use it for 5 minutes and check it does not slow down or reload.
+
+## Testing several faces (only with people who agreed)
+| Try | Wanted |
 |---|---|
-| Green box | A person |
-| Red box + "Rule: ..." | A movement rule matched |
-| White lines | Body joints |
-| Yellow dashed lines | Where moving joints may be in 0.3 seconds |
-| Red name / "Unknown" | A saved person / anyone else |
-| Cyan outline, pink dot | Eyes and estimated pupil |
+| 2 to 5 people side by side | Each has its own color and ID |
+| Move around without crossing | IDs stay the same |
+| Cross in front of each other | No name moves to the wrong person |
+| Step out for 3 seconds, return | New ID; saved people get their old one after recognition |
+| Saved and unsaved person together | Only the saved one is named |
+| Remove a saved person | Name disappears |
 
-## The movement rules
-Speeds are measured in torso lengths per second, at medium sensitivity.
+## Testing eyes
+- Blink 10 times slowly while someone counts, then compare with the rise in the graph.
+- Look left, right, up, down without turning your head; check the words match the screen.
+- Try glasses, dim light and a turned head.
 
-| Rule | Matches when |
-|---|---|
-| Rapid arm swing | A wrist moves faster than 4 relative to its shoulder |
-| Lunge or fast rush | The body moves sideways faster than 3.2, or grows quickly (coming closer) |
-| Sudden fall | A drop faster than 2, then the body is tipped over or wider than tall |
+## Testing movement rules
+**Never fall on purpose.** Wave, dance, squat and walk (should stay green), then a quick arm swing
+in empty space and a controlled step lunge (should turn red). Turn on "Joints" to see why.
 
-## Fewer false alarms
-- Raise **Checks in a row** (more certain, but misses quick movements).
-- Lower **Alert sensitivity**.
-- Keep the phone still: camera movement looks like people moving.
-- Keep whole bodies in view, in good light.
+## What has been tested
+In a desktop Chromium browser with test photos and video: four moving faces kept their IDs through a
+0.6 s gap, one got a new ID after 4 s, only the saved person was named, and simulated blinks were
+counted correctly. **Not tested on an iPhone or in Safari, or with real blinking or real movements.**
 
-## Testing plan
-Only test with people who agreed, in a clear space. **Never fall on purpose.**
-Do each action 10 times, write down how often the box turns red, then change one setting and repeat.
-
-| Action | Wanted |
-|---|---|
-| Stand still, sit, talk | Green |
-| Wave, clap, stretch | Green |
-| Dance, jumping jacks, squats | Green (may turn red: note it) |
-| Walk across, then toward the camera | Green |
-| Quick arm swing in empty space | Red: arm swing |
-| Quick, controlled step lunge | Red: lunge |
-| Lower yourself onto a bed or thick mat, only if safe | Note the result |
-
-Also test: someone not saved shows "Unknown"; remove a saved person and check their name disappears;
-try look-alike relatives; try dim light and glasses.
-
-## Known limits
-- The phone checks only a few times a second, so brief movements can be missed.
-- The rules were tested with made-up joint positions, not validated on real incidents. Do not rely on
-  this for safety, security or medical fall detection.
-- Exercise, play, dancing, running or a moving camera can turn the box red.
-- Hidden limbs, loose clothing and crowds reduce accuracy. At most 6 bodies; people can be mixed up
-  when they cross.
-- Pupil position is a rough estimate. It needs a close face and struggles with glare, eye makeup,
-  glasses or turned heads. It does not tell what someone is looking at or thinking.
-- Face matching can be wrong. Mood, action and age labels are unreliable guesses.
+## Limits
+- Up to 5 faces. Small, turned or covered faces may be missed, and eyes need a close face.
+- Crossing faces can swap IDs; a name can stay on the wrong face for a few seconds.
+- Gaze is the iris position inside the eye, not what someone is looking at. Up and down is weakest.
+- Mood, age, action and face matching can be wrong.
 - The camera stops when you leave the page.
 
+## Why there is no lie detector
+- DePaulo et al. 2003: https://pubmed.ncbi.nlm.nih.gov/12555795/
+- Bond & DePaulo 2006: https://pubmed.ncbi.nlm.nih.gov/16859438/
+- Sporer & Schwandt 2007: https://forschung.uni-giessen.de/converis/portal/detail/Publication/1130301335?lang=en_GB
+- Wiseman et al. 2012: https://pmc.ncbi.nlm.nih.gov/articles/PMC3394779
+- Vrij (SPSP): https://spsp.org/news-center/blog/vrij-wealth-detect-lies-speech
+- Brennen & Magnussen 2020: https://pmc.ncbi.nlm.nih.gov/articles/PMC7767987
+- Luke 2019: https://pubmed.ncbi.nlm.nih.gov/31173537/
+- National Research Council 2003: https://www.nationalacademies.org/read/10420/chapter/10
+- US GAO 2013: https://www.gao.gov/products/GAO-14-159
+- Denault et al. 2020: https://www.redalyc.org/journal/3150/315062345001/html/
+
 ## Privacy
-- Video is processed on the phone. Nothing is recorded or uploaded. The app downloads its code and
-  models from the internet.
-- Saved: names and face number-codes (not photos), in this browser only. **Remove** deletes a person.
+Video is processed on the phone; no footage or stats are stored or uploaded. The app downloads its
+code and models. Saved in this browser only: names, face number-codes, and who agreed.
 
 ## Laws to check (not legal advice)
-- **Biometric laws.** Illinois (BIPA) requires written consent before collecting face geometry.
-  Texas and Washington have their own laws, mainly about commercial use. Many other state privacy laws
-  treat face data as sensitive. A tick box is not a signed consent.
-- **New York City** requires certain businesses using biometrics to post notices.
-- **Hidden viewing or recording** is a crime in many places, for example New York Penal Law 250.45.
-  Never use it in bathrooms, bedrooms, changing rooms or other private places.
-- **Outside the US:** the EU and UK treat face recognition data as specially protected, and the EU
-  bans emotion recognition at work and in schools.
-- **Children:** get a parent's permission.
-- **Venue rules:** workplaces, schools, shops and events may ban filming.
+- **Illinois (BIPA):** informed written release from the person (an electronic signature can count).
+  Your own tick in a box is not their signature.
+- **Texas:** notice and consent for commercial capture.
+- **State privacy laws** often require opt-in consent from covered businesses, including Louisiana
+  and Oklahoma from January 2027. Connecticut added facial recognition rules in October 2026.
+- **New York City:** notice rules for some businesses using biometrics.
+- **Hidden viewing or recording** in private places can be a crime (e.g. New York Penal Law 250.45).
+- **EU and UK:** face recognition data is specially protected. The EU bans emotion recognition at work
+  and in education (medical and safety exceptions).
+- **Children:** get a parent's permission. **Venues** may ban filming.

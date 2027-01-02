@@ -1,150 +1,344 @@
 <!DOCTYPE html>
 <html lang="en">
 <!--
-  Who Is That: a camera web app that runs entirely in the phone's browser.
-  - Faces: recognizes only people you add with their consent, everyone else is "Unknown"
-  - Bodies: 17 joints per person, short-term prediction, and simple movement rules
-  - Nothing is recorded or uploaded. Only face number-codes are saved, on this phone.
-  Movement alone cannot show intent or danger. The app never contacts anyone or acts on its own.
+  Who Is That (version 13): a camera web app that runs in the phone's browser.
+  index.html     the screen, names, smoothing, blink/gaze observations, movement rules, guessing game
+  eyes-worker.js finds faces, outlines, eyes and irises (fast loop)
+  slow-worker.js face number-codes, mood, age, bodies and objects (slower loop)
+  Nothing is recorded or uploaded. Only names and face number-codes are saved, on this phone.
+  The app cannot tell whether anyone is lying, and never contacts anyone or acts on its own.
 -->
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Who Is That</title>
 <style>
-  body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:16px;max-width:600px}
-  button,input{font-size:16px;padding:10px;margin:4px 0;box-sizing:border-box}
-  label{display:block;margin:6px 0}
-  input[type=range]{width:100%;padding:0}
-  .note{background:#fff3cd;color:#000;padding:10px;border-radius:8px}
-  input[type=text]{width:100%}
-  #stage{position:relative;margin-top:8px}
-  video,canvas{width:100%;display:block}
-  canvas{position:absolute;top:0;left:0}
-  #status{font-weight:600}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;
+    font-family:-apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+  #view{position:fixed;inset:0}
+  #video,#overlay{position:absolute;inset:0;width:100%;height:100%}
+  #video{object-fit:cover}
+  #top{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 8px);display:flex;
+    flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 12px}
+  #status,#alert{background:rgba(0,0,0,.6);border-radius:20px;padding:7px 14px;font-size:14px;text-align:center}
+  #alert{background:#d70015;font-weight:700}
+  #welcome{position:fixed;left:24px;right:24px;top:32%;text-align:center;color:#bbb;pointer-events:none}
+  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;align-items:center;
+    padding:10px 4px calc(env(safe-area-inset-bottom) + 10px);background:linear-gradient(transparent,rgba(0,0,0,.85))}
+  button{font:inherit;font-size:16px;color:#fff;background:#3a3a3c;border:0;border-radius:12px;padding:11px 14px;touch-action:manipulation}
+  button:disabled{opacity:.4}
+  #bar button{background:none;padding:2px;font-size:12px;min-width:54px;display:flex;flex-direction:column;align-items:center;gap:2px}
+  #bar button span{font-size:22px;line-height:26px}
+  #bar #start span{width:62px;height:62px;border-radius:50%;background:#fff;color:#000;line-height:62px;text-align:center}
+  #bar #start.on span{background:#ff453a;color:#fff}
+  .sheet{position:fixed;left:6px;right:6px;bottom:calc(env(safe-area-inset-bottom) + 100px);max-height:56%;overflow:auto;-webkit-overflow-scrolling:touch;
+    background:#1c1c1e;border-radius:18px;padding:0 16px 16px;z-index:2}
+  .sheet header{position:sticky;top:0;background:#1c1c1e;display:flex;justify-content:space-between;align-items:center;
+    margin:0 -16px;padding:10px 16px}
+  .sheet h2{font-size:18px;margin:0}
+  .sheet p{line-height:1.4}
+  input[type=text],input[type=file]{width:100%;font-size:16px;padding:11px;margin:5px 0;border-radius:10px;border:0;background:#2c2c2e;color:#fff}
+  input[type=range]{width:100%}
+  label{display:block;margin:10px 0}
+  ul{padding:0;list-style:none}
+  li{display:flex;gap:8px;align-items:center;margin:6px 0}
+  li b{flex:1;font-weight:500}
+  .small{font-size:13px;color:#aaa}
+  .row{display:flex;gap:10px;margin:8px 0}
+  .row button{flex:1;padding:16px}
+  .card{background:#2c2c2e;border-radius:12px;padding:10px 12px;margin:8px 0}
+  .card h3{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:8px}
+  .dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+  .card div{font-size:14px;margin:2px 0}
+  .card canvas{width:100%;height:44px;display:block;background:#1c1c1e;border-radius:6px;margin-top:2px}
+  .big{font-size:22px;font-weight:700;text-align:center}
+  a{color:#64d2ff}
+  summary{padding:10px 0}
+  details li{display:list-item;margin:0 0 8px 18px;list-style:decimal;line-height:1.35}
 </style>
 </head>
 <body>
-<h2>Who Is That</h2>
-<p id="status">Loading face models...</p>
-
-<h3>1. Add a person</h3>
-<p>Only add people who said it's OK. Pick 3 to 5 clear photos with just their face in them.</p>
-<input type="text" id="name" placeholder="Their name">
-<input type="file" id="photos" accept="image/*" multiple>
-<label><input type="checkbox" id="consent"> This person agreed to be added</label>
-<button id="add" disabled>Add person</button>
-<ul id="people"></ul>
-<button id="clear">Delete everyone</button>
-
-<h3>2. Recognize</h3>
-<button id="start" disabled>Open camera</button>
-<button id="flip" disabled>Flip camera</button>
-<button id="stop" disabled>Stop camera</button>
-<p class="note">Movement alone can't show intent or danger. A red box only means a movement rule matched. This app never contacts anyone or does anything on its own, and records no video.</p>
-<label>Alert sensitivity: <b id="senseText"></b><input type="range" id="sense" min="1" max="5" value="3"></label>
-<label>Checks in a row before red: <b id="needText"></b><input type="range" id="need" min="1" max="5" value="2"></label>
-<label><input type="checkbox" id="skeleton" checked> Show joints and predicted movement</label>
-<label><input type="checkbox" id="eyes" checked> Track eyes</label>
-<p id="seen"></p>
-<p><small>Mood labels are guesses from facial expressions. A face doesn't reliably show how someone feels. Ages are rough and often off by several years.</small></p>
-<label><input type="checkbox" id="acting" checked> Show actions (slower)</label>
-<div id="stage">
+<div id="view">
   <video id="video" autoplay muted playsinline></video>
   <canvas id="overlay"></canvas>
 </div>
+<div id="welcome">Tap <b>Start</b> to open the camera.<br><br><span class="small">Names show only for people who agreed to be added. Video is processed on this phone and never saved.</span></div>
+<div id="top">
+  <div id="status">Loading... (version 13)</div>
+  <div id="alert" hidden></div>
+</div>
 
-<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<nav id="bar">
+  <button data-sheet="peopleSheet"><span>👥</span>People</button>
+  <button data-sheet="gameSheet"><span>🎲</span>Game</button>
+  <button id="start" disabled><span>▶</span><b id="startText">Start</b></button>
+  <button data-sheet="statsSheet"><span>📊</span>Stats</button>
+  <button id="flip" disabled><span>🔄</span>Flip</button>
+  <button data-sheet="settingsSheet"><span>⚙️</span>Settings</button>
+</nav>
+
+<section class="sheet" id="peopleSheet" hidden>
+  <header><h2>People</h2><button class="close">Done</button></header>
+  <p class="small">Only add someone who said it's OK. Pick 3 to 5 clear photos with just their face.</p>
+  <input type="text" id="name" placeholder="Their name" autocomplete="off">
+  <input type="file" id="photos" accept="image/*" multiple>
+  <label><input type="checkbox" id="consent"> This person agreed to be added</label>
+  <button id="add" disabled>Add person</button>
+  <p id="addStatus"></p>
+  <ul id="people"></ul>
+  <button id="clear">Delete everyone</button>
+</section>
+
+<section class="sheet" id="statsSheet" hidden>
+  <header><h2>Observations</h2><button class="close">Hide</button></header>
+  <p class="small">Measurements only. They don't show honesty, attention or intent.</p>
+  <div id="cards"></div>
+  <p class="small" id="speed"></p>
+</section>
+
+<section class="sheet" id="gameSheet" hidden>
+  <header><h2>Truth or lie game</h2><button class="close">Done</button></header>
+  <p class="small">A party game. The camera does not judge anyone: the answer is whatever the speaker secretly picks.</p>
+  <div id="pick">
+    <p class="big">Speaker: pick in secret</p>
+    <div class="row"><button data-pick="true">I'll tell the truth</button><button data-pick="false">I'll lie</button></div>
+  </div>
+  <div id="guess" hidden>
+    <p class="big">Say it out loud.<br>Friends: truth or lie?</p>
+    <div class="row"><button data-guess="true">Truth</button><button data-guess="false">Lie</button></div>
+  </div>
+  <div id="reveal" hidden>
+    <p class="big" id="revealText"></p>
+    <div class="row"><button id="again">Next round</button></div>
+  </div>
+  <p id="score" class="small"></p>
+  <button id="resetScore">Reset score</button>
+  <details>
+    <summary>Why there's no lie detector</summary>
+    <p class="small">Research does not support telling lies from eye or body movements.</p>
+    <ol class="small">
+      <li><a href="https://pubmed.ncbi.nlm.nih.gov/12555795/">DePaulo et al. 2003</a>: many behaviors had weak links to lying, or none.</li>
+      <li><a href="https://pubmed.ncbi.nlm.nih.gov/16859438/">Bond &amp; DePaulo 2006</a>: people judged lies correctly 54% of the time; chance is 50%.</li>
+      <li><a href="https://forschung.uni-giessen.de/converis/portal/detail/Publication/1130301335?lang=en_GB">Sporer &amp; Schwandt 2007</a>: no evidence that liars avoid eye contact.</li>
+      <li><a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3394779">Wiseman et al. 2012</a>: eye direction did not separate liars from truth tellers.</li>
+      <li><a href="https://spsp.org/news-center/blog/vrij-wealth-detect-lies-speech">Vrij, for SPSP</a>: body cues are typically faint and unreliable.</li>
+      <li><a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC7767987">Brennen &amp; Magnussen 2020</a>: no reliable non-verbal cue identified.</li>
+      <li><a href="https://pubmed.ncbi.nlm.nih.gov/31173537/">Luke 2019</a>: reported effects may be greatly inflated.</li>
+      <li><a href="https://www.nationalacademies.org/read/10420/chapter/10">National Research Council 2003</a>: even polygraph evidence is scientifically weak.</li>
+      <li><a href="https://www.gao.gov/products/GAO-14-159">US GAO 2013</a>: airport behavior screening lacked supporting evidence.</li>
+      <li><a href="https://www.redalyc.org/journal/3150/315062345001/html/">Denault et al. 2020</a>: warns against pseudoscience about body language.</li>
+    </ol>
+  </details>
+</section>
+
+<section class="sheet" id="settingsSheet" hidden>
+  <header><h2>Settings</h2><button class="close">Done</button></header>
+  <label><input type="checkbox" id="eyes" checked> Eye and iris outlines</label>
+  <label><input type="checkbox" id="bodiesOn" checked> Body boxes and movement alerts</label>
+  <label><input type="checkbox" id="skeleton"> Joints and predicted movement</label>
+  <label><input type="checkbox" id="acting" checked> Action guesses (slower)</label>
+  <label>Alert sensitivity: <b id="senseText"></b><input type="range" id="sense" min="1" max="5" value="3"></label>
+  <label>Checks in a row before red: <b id="needText"></b><input type="range" id="need" min="1" max="5" value="2"></label>
+  <p class="small">A red box only means a movement rule matched. It does not show intent or danger. This app never contacts anyone or does anything on its own.</p>
+  <p class="small">Mood, age and action labels are rough guesses.</p>
+</section>
+
 <script>
-const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
-const WASM = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/';
-const KEY = 'known-faces';
-const THRESHOLD = 0.5; // lower = stricter matching
+const VERSION = 13;
+const KEY = 'known-faces', AGREED = 'agreed-names';
+const THRESHOLD = 0.5; // face matching: lower = stricter
+const NAME_LASTS_MS = 4000; // a name must be re-confirmed this often
 const $ = id => document.getElementById(id);
 const say = text => $('status').textContent = text;
 
-let people = {};
-try { people = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
-let facing = 'environment', stream = null, running = false;
+// ---------- Saved people (only those who agreed are ever named) ----------
+let people = {}, agreed = new Set();
+try {
+  people = JSON.parse(localStorage.getItem(KEY)) || {};
+  agreed = new Set(JSON.parse(localStorage.getItem(AGREED)) || []);
+} catch (e) {}
 
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(people)); }
-  catch (e) { say("Couldn't save. People will be forgotten when you close the page."); }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(people));
+    localStorage.setItem(AGREED, JSON.stringify([...agreed]));
+  } catch (e) { $('addStatus').textContent = "Couldn't save. People will be forgotten when you close the page."; }
 }
+
+const button = (text, action) => {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.onclick = action;
+  return b;
+};
 
 function showPeople() {
   $('people').replaceChildren(...Object.keys(people).map(n => {
-    const li = document.createElement('li');
-    li.textContent = `${n} (${people[n].length} photos) `;
-    const remove = document.createElement('button');
-    remove.textContent = 'Remove';
-    remove.onclick = () => { delete people[n]; shown = []; save(); showPeople(); };
-    li.append(remove);
+    const li = document.createElement('li'), label = document.createElement('b');
+    label.textContent = `${n} (${people[n].length} photos)`;
+    li.append(label);
+    // People saved before the consent box existed stay "Unknown" until confirmed
+    if (!agreed.has(n)) li.append(button('They agreed', () => { agreed.add(n); save(); showPeople(); }));
+    li.append(button('Remove', () => { delete people[n]; agreed.delete(n); forgetNames(); save(); showPeople(); }));
     return li;
   }));
 }
 
-function matcher() {
-  const known = Object.entries(people).map(([n, list]) =>
-    new faceapi.LabeledFaceDescriptors(n, list.map(d => new Float32Array(d))));
-  return known.length ? new faceapi.FaceMatcher(known, THRESHOLD) : null;
+// Closest saved person for a face number-code, or null
+function bestMatch(code) {
+  let best = null;
+  for (const [name, list] of Object.entries(people)) {
+    if (!agreed.has(name)) continue;
+    const distance = list.reduce((sum, d) => sum + Math.hypot(...d.map((v, i) => v - code[i])), 0) / list.length;
+    if (distance < THRESHOLD && (!best || distance < best.distance)) best = { name, distance };
+  }
+  return best;
 }
 
-const options = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.4 });
-// Saved photos stay stricter so faint background faces don't get a photo rejected
-const photoOptions = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 });
+// ---------- The two background workers ----------
+let eyesWorker, slowWorker, eyesReady = false, slowReady = false, eyesBusy = false, slowBusy = false;
+let session = 0; // changes when the camera stops, so late results are ignored
+const jobs = new Map(); let nextJob = 1;
+let eyeTimes = [], eyesMs = 0, slowMs = 0, problem = '', eyeError = '';
 
-$('add').onclick = async () => {
-  const name = $('name').value.trim();
-  const files = [...$('photos').files];
-  if (!name || !files.length) return say('Type a name and pick at least one photo.');
-  if (!$('consent').checked) return say('Only add someone who agreed. Check the box to confirm.');
-  $('add').disabled = true;
-  const found = [];
-  for (const [i, file] of files.entries()) {
-    say(`Reading photo ${i + 1} of ${files.length}...`);
-    try {
-      const img = await faceapi.bufferToImage(file);
-      const faces = await faceapi.detectAllFaces(img, photoOptions())
-        .withFaceLandmarks().withFaceDescriptors();
-      if (faces.length === 1) found.push(Array.from(faces[0].descriptor));
-    } catch (e) { console.error(e); }
-  }
-  if (found.length) {
-    people[name] = [...(Object.hasOwn(people, name) ? people[name] : []), ...found];
-    say(`Added ${name} using ${found.length} of ${files.length} photos.`);
-    save();
-    showPeople();
-    $('name').value = '';
-    $('photos').value = '';
-    $('consent').checked = false;
-  } else {
-    say('No usable face found. Use clear photos with exactly one face.');
-  }
-  $('add').disabled = false;
-};
+function readyStatus() {
+  if (running) return;
+  say(problem || (eyesReady && slowReady ? `Ready. (version ${VERSION})` : `Loading... (version ${VERSION})`));
+}
 
-$('clear').onclick = () => {
-  if (!confirm('Delete everyone?')) return;
-  people = {};
-  shown = [];
-  save();
-  showPeople();
-};
+function workerFailed(message) { problem = `Couldn't load: ${message}. Check your internet and reload.`; say(problem); }
 
-async function openCamera() {
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-  } catch (e) {
-    return say('Camera blocked. Allow camera access and make sure the address starts with https.');
+function startWorkers() {
+  if (!window.Worker || !window.OffscreenCanvas || !window.createImageBitmap) {
+    return say('This browser is too old. On iPhone, update to iOS 16.4 or later.');
   }
-  $('video').srcObject = stream;
-  tracks = []; shown = []; poseHistory = []; // a camera switch must not look like a movement
-  await $('video').play();
-  $('flip').disabled = $('stop').disabled = false;
-  say('Camera on.');
-  if (!running) { running = true; loop(); }
+  eyesWorker = new Worker(`eyes-worker.js?v=${VERSION}`);
+  slowWorker = new Worker(`slow-worker.js?v=${VERSION}`);
+  eyesWorker.onmessage = onEyes;
+  slowWorker.onmessage = onSlow;
+  eyesWorker.onerror = slowWorker.onerror = e => workerFailed(e.message || 'background worker stopped');
+}
+
+// ---------- One Euro filter: steady when still, quick when moving ----------
+function oneEuro(minCutoff = 1.2, beta = 0.02, dCutoff = 1) {
+  let value, speed = 0, last;
+  const alpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+  return (raw, time) => {
+    if (last === undefined) { last = time; return value = raw; }
+    const dt = Math.max((time - last) / 1000, 0.001);
+    last = time;
+    speed += alpha(dCutoff, dt) * ((raw - value) / dt - speed);
+    return value += alpha(minCutoff + beta * Math.abs(speed), dt) * (raw - value);
+  };
+}
+
+// ---------- Faces: IDs, colors, names, gaze and blinks ----------
+const COLORS = ['#00e5ff', '#ffd60a', '#ff6bd6', '#7cff6b', '#ff9f0a', '#bf8bff', '#ff6961', '#5e9bff', '#c9ff3d', '#ffffff'];
+const faces = new Map();      // worker track ID -> what we know about that face
+const nameStyle = new Map();  // name -> { number, color }, so a saved person keeps them
+let nextNumber = 1;
+
+function freeColor() {
+  const used = new Set([...faces.values(), ...nameStyle.values()].map(f => f.color));
+  return COLORS.find(c => !used.has(c)) || COLORS[nextNumber % COLORS.length];
+}
+const style = f => f.name ? nameStyle.get(f.name) : f;
+
+function newFace(time) {
+  const color = freeColor();
+  return { number: nextNumber++, color, name: null, nameSeen: 0, misses: 0, seen: time, filters: [], target: [], drawn: [],
+           eyes: 0, opens: [], closedAt: null, watched: 0, blinks: [], gazeH: oneEuro(1, 0.01), gazeV: oneEuro(1, 0.01),
+           gaze: null, history: [], ages: [], mouths: [], mood: '', age: '', doing: '', turn: 0.5, width: 0 };
+}
+
+function forgetNames() { for (const f of faces.values()) f.name = null; nameStyle.clear(); }
+
+function giveName(face, name) {
+  // The same person can't be in two places: take the name off any other face
+  for (const other of faces.values()) {
+    if (other !== face && other.name === name) {
+      other.name = null;
+      if (other.number === nameStyle.get(name).number) { other.number = nextNumber++; other.color = freeColor(); }
+    }
+  }
+  if (!nameStyle.has(name)) nameStyle.set(name, { number: face.number, color: face.color });
+  Object.assign(face, { name, misses: 0, nameSeen: performance.now() });
+}
+
+function updateFace(f, data, time) {
+  const dt = Math.min(time - f.seen, 500);
+  f.seen = time;
+  f.turn = data.turn;
+  if (data.regained) { f.name = null; f.closedAt = null; } // lost and found: check who it is again
+
+  // Smooth every outline point
+  const flat = [...data.oval.flat(), ...data.eyes.flatMap(e => [...e.outline.flat(), ...e.iris])];
+  if (f.eyes !== data.eyes.length) { f.filters = []; f.drawn = []; f.eyes = data.eyes.length; }
+  f.target = flat.map((v, i) => (f.filters[i] || (f.filters[i] = oneEuro()))(v * 1000, time) / 1000);
+  f.radius = data.eyes.map(e => e.radius);
+  const xs = data.oval.map(p => p[0]);
+  f.width = Math.max(...xs) - Math.min(...xs);
+
+  if (data.eyes.length !== 2) { f.gaze = null; f.closedAt = null; return; }
+  f.watched += dt;
+
+  // Blink: the eyes close well below their usual opening, then reopen quickly
+  const open = (data.eyes[0].open + data.eyes[1].open) / 2;
+  f.opens = [...f.opens.filter(o => time - o.time < 5000), { time, open }];
+  const sorted = f.opens.map(o => o.open).sort((a, b) => a - b);
+  const usual = sorted[Math.floor(sorted.length * 0.8)];
+  const facing = data.turn > 0.3 && data.turn < 0.7;
+  if (f.closedAt === null && open < usual * 0.6) f.closedAt = time;
+  else if (f.closedAt !== null && open > usual * 0.75) {
+    if (time - f.closedAt < 600 && facing) f.blinks.push(time);
+    f.closedAt = null;
+  }
+  f.blinks = f.blinks.filter(t => time - t < 60000);
+
+  // Gaze: where the iris sits inside the eye. Held still while the eyes are closed.
+  if (f.closedAt === null) {
+    const h = (data.eyes[0].h + data.eyes[1].h) / 2, v = (data.eyes[0].v + data.eyes[1].v) / 2;
+    f.gaze = { h: f.gazeH(h * 1000, time) / 1000, v: f.gazeV(v * 1000, time) / 1000 };
+  }
+  if (!f.history.length || time - f.history.at(-1).time > 400) {
+    f.history.push({ time, h: f.gaze ? f.gaze.h : 0.5, blinks: f.blinks.length });
+    f.history = f.history.filter(s => time - s.time < 60000);
+  }
+}
+
+const mirrored = () => facing === 'user';
+function gazeText(f) {
+  if (f.closedAt !== null && performance.now() - f.closedAt > 500) return 'Eyes closed';
+  if (!f.gaze) return 'Eyes: move closer';
+  const h = mirrored() ? 1 - f.gaze.h : f.gaze.h; // as seen on the screen
+  const side = h < 0.42 ? 'left' : h > 0.58 ? 'right' : '';
+  const height = f.gaze.v < -0.07 ? 'up' : f.gaze.v > 0.07 ? 'down' : '';
+  return `Eyes: ${[height, side].filter(Boolean).join(' ') || 'center'}`;
+}
+
+function blinkText(f) {
+  if (!f.gaze) return 'Blinks: not visible';
+  if (f.watched < 15000) return 'Blinks: measuring...';
+  return `Blinks: about ${Math.round(f.blinks.length * 60000 / Math.min(60000, f.watched))}/min`;
+}
+
+function onEyes({ data }) {
+  if (data.type === 'ready') { eyesReady = true; $('start').disabled = false; return readyStatus(); }
+  if (data.type === 'failed') return workerFailed(data.message);
+  eyesBusy = false;
+  if (data.type === 'error') { console.error(data.message); return eyeError = `Eye tracking error: ${data.message}`; }
+  eyeError = '';
+  if (data.session !== session || !running) return;
+  eyeTimes = [...eyeTimes.filter(t => performance.now() - t < 3000), performance.now()];
+  eyesMs = data.ms;
+  for (const d of data.faces) {
+    if (!faces.has(d.id)) faces.set(d.id, newFace(data.time));
+    updateFace(faces.get(d.id), d, data.time);
+  }
 }
 
 // A guess from the expression only, not what the person actually feels
@@ -155,81 +349,8 @@ function mood(scores) {
   return score < 0.7 ? 'Mood unclear' : `Looks ${MOODS[top]}`;
 }
 
-// Face box with the name (only for saved people) or "Unknown", then the guesses
-function drawFace(ctx, box, name, feeling, doing, years) {
-  const canvas = ctx.canvas;
-  const size = Math.max(18, Math.round(canvas.width / 20));
-  ctx.lineWidth = Math.max(2, Math.round(canvas.width / 300));
-  ctx.strokeStyle = 'white';
-  ctx.strokeRect(box.x, box.y, box.width, box.height);
-  ctx.font = `bold ${size}px -apple-system, sans-serif`;
-  let below = box.y + box.height + size;
-  const fitsAbove = box.y > size + 8;
-  if (name) write(ctx, name, box.x, fitsAbove ? box.y - 8 : below, 'red', 'white');
-  else write(ctx, 'Unknown', box.x, fitsAbove ? box.y - 8 : below, 'white', 'black');
-  if (!fitsAbove) below += size + 4;
-  const lines = [[feeling, 'white'], [doing, 'yellow'], [years, 'cyan']].filter(line => line[0]);
-  const gap = Math.round(size * 0.8);
-  const top = Math.min(below, canvas.height - gap * (lines.length - 1) - 6); // keep all lines on screen
-  ctx.font = `bold ${Math.round(size * 0.7)}px -apple-system, sans-serif`;
-  lines.forEach(([text, color], i) => write(ctx, text, box.x, top + gap * i, color, 'black'));
-}
-
-// Outlined text that stays inside the picture
-function write(ctx, text, left, y, fill, outline) {
-  const x = Math.max(4, Math.min(left, ctx.canvas.width - ctx.measureText(text).width - 4));
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = outline;
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = fill;
-  ctx.fillText(text, x, y);
-}
-
-// Actions: a body model and an object model, combined with simple rules
-const BODY_MODELS = 'models/'; // kept in this repository
-let poseModel = null, objectModel = null, bodies = [], things = [], mouths = [];
-let poseHistory = [], lastPose = 0, lastObjects = 0, actionError = '';
-
-async function loadActionModels() {
-  try {
-    poseModel = await faceapi.tf.loadGraphModel(BODY_MODELS + 'movenet-multipose.json');
-    objectModel = await faceapi.tf.loadGraphModel(BODY_MODELS + 'centernet.json');
-  } catch (e) { console.error(e); actionError = e.message; poseModel = objectModel = null; }
-}
-
-// Run one model on a square copy of the frame
-async function runModel(canvas, model, size, whole, output) {
-  const tf = faceapi.tf, w = canvas.width, h = canvas.height, side = Math.max(w, h);
-  const out = tf.tidy(() => {
-    const square = tf.browser.fromPixels(canvas).pad([[0, side - h], [0, side - w], [0, 0]]).toFloat();
-    const small = tf.image.resizeBilinear(square, [size, size]);
-    return model.execute((whole ? small.toInt() : small).expandDims(0), output);
-  });
-  const data = await out.array();
-  out.dispose();
-  return { data: data[0], side };
-}
-
-// Find every person's 17 joints and outline box
-async function scanBodies(canvas) {
-  const { data, side } = await runModel(canvas, poseModel, 256, true);
-  bodies = data.filter(p => p[55] > 0.2).map(p => {
-    const joints = Array.from({ length: 17 }, (_, i) =>
-      p[3 * i + 2] > 0.25 ? { x: p[3 * i + 1] * side, y: p[3 * i] * side } : null);
-    joints.box = { x: p[52] * side, y: p[51] * side, width: (p[54] - p[52]) * side, height: (p[53] - p[51]) * side };
-    return joints;
-  });
-  const now = performance.now();
-  poseHistory = [...poseHistory.filter(h => now - h.time < 2000), { time: now, bodies }];
-}
-
-// Objects move less, so they are checked less often
-async function scanObjects(canvas) {
-  const { data, side } = await runModel(canvas, objectModel, 512, false, 'tower_0/detections');
-  things = data.filter(o => o[4] > 0.3).map(o => ({ type: o[5],
-    x1: o[0] / 512 * side, y1: o[1] / 512 * side, x2: o[2] / 512 * side, y2: o[3] / 512 * side }));
-}
+// ---------- Results from the slower worker ----------
+let bodies = [], things = [], poseHistory = [], bodySize = { width: 1, height: 1 }, snapshot = [];
 
 // Find the body whose nose is closest to a point
 function nearestBody(list, point, reach) {
@@ -307,62 +428,6 @@ function action(face, talking) {
     return body[13].y - body[11].y < (body[11].y - body[5].y) * 0.5 ? 'Sitting' : 'Standing';
   }
   return 'Action unclear';
-}
-
-// Talking = the mouth opening keeps changing over the last couple of seconds
-function isTalking(face) {
-  const p = face.landmarks.positions, box = face.detection.box, now = performance.now();
-  const open = Math.hypot(p[66].x - p[62].x, p[66].y - p[62].y) / box.height;
-  mouths = mouths.filter(m => now - m.time < 4000);
-  const recent = mouths.filter(m => Math.hypot(m.x - box.x, m.y - box.y) < box.width * 0.6).map(m => m.open);
-  mouths.push({ x: box.x, y: box.y, open, time: now });
-  recent.push(open);
-  return recent.length >= 4 && Math.max(...recent) - Math.min(...recent) > 0.035;
-}
-
-// Single age guesses jump around, so use the middle value of the recent ones for each face
-let ageTracks = [];
-// Only read age from faces that are close enough and looking roughly at the camera
-function ageProblem(face) {
-  if (face.detection.box.width < 90) return 'Age: move closer';
-  const p = face.landmarks.positions;
-  const middle = (from, to) => p.slice(from, to).reduce((sum, q) =>
-    ({ x: sum.x + q.x / (to - from), y: sum.y + q.y / (to - from) }), { x: 0, y: 0 });
-  const left = middle(36, 42), right = middle(42, 48), nose = p[30];
-  const dx = right.x - left.x, dy = right.y - left.y;
-  const turn = ((nose.x - left.x) * dx + (nose.y - left.y) * dy) / (dx * dx + dy * dy); // 0.5 = straight on
-  return turn < 0.3 || turn > 0.7 ? 'Age: face the camera' : null;
-}
-
-// Second look at a mirrored copy of the face, averaged with the first
-async function ageReading(canvas, face) {
-  const [crop] = await faceapi.extractFaces(canvas, [face.alignedRect]);
-  const mirror = document.createElement('canvas');
-  mirror.width = crop.width;
-  mirror.height = crop.height;
-  const ctx = mirror.getContext('2d');
-  ctx.translate(crop.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(crop, 0, 0);
-  const second = await faceapi.nets.ageGenderNet.predictAgeAndGender(mirror);
-  return (face.age + second.age) / 2;
-}
-
-async function ageText(canvas, face) {
-  const box = face.detection.box, now = performance.now();
-  ageTracks = ageTracks.filter(t => now - t.time < 2000);
-  let track = ageTracks.find(t => Math.hypot(t.x - box.x, t.y - box.y) < box.width * 0.6);
-  if (!track) ageTracks.push(track = { ages: [] });
-  Object.assign(track, { x: box.x, y: box.y, time: now });
-  const problem = ageProblem(face);
-  if (!problem && now - (track.read || 0) > 600) {
-    track.read = now;
-    track.ages.push(await ageReading(canvas, face));
-    if (track.ages.length > 25) track.ages.shift();
-  }
-  if (track.ages.length < 5) return problem || 'Age: checking...';
-  const median = Math.round([...track.ages].sort((a, b) => a - b)[Math.floor(track.ages.length / 2)]);
-  return `Age about ${Math.max(0, median - 5)}-${median + 5}`;
 }
 
 // ---------- Tracking, prediction and movement rules ----------
@@ -469,205 +534,388 @@ function predict(track, ahead = 0.3) {
   }).filter(Boolean);
 }
 
+
+// Talking = the mouth opening keeps changing over the last few seconds
+function isTalking(f, opening) {
+  const now = performance.now();
+  f.mouths = [...f.mouths.filter(m => now - m.time < 4000), { time: now, opening }];
+  const values = f.mouths.map(m => m.opening);
+  return values.length >= 4 && Math.max(...values) - Math.min(...values) > 0.035;
+}
+
+// Match each face the slow worker saw to a tracked face, using where it was at the time
+function readFaces(data) {
+  const found = [];
+  for (const d of data.faces) {
+    const x = (d.box.x + d.box.width / 2) / data.width, y = (d.box.y + d.box.height / 2) / data.height;
+    const reach = d.box.width / data.width * 0.5;
+    const near = snapshot.map(s => ({ id: s.id, distance: Math.hypot(s.x - x, s.y - y) }))
+      .filter(s => s.distance < reach).sort((a, b) => a.distance - b.distance)[0];
+    const f = near && faces.get(near.id);
+    if (f) found.push({ f, d, match: d.code && bestMatch(d.code) });
+  }
+  // Best matches first, and each name only once
+  found.sort((a, b) => (a.match ? a.match.distance : 9) - (b.match ? b.match.distance : 9));
+  const taken = new Set();
+  for (const { f, d, match } of found) {
+    if (match && !taken.has(match.name)) { taken.add(match.name); giveName(f, match.name); }
+    else if (d.code && ++f.misses >= 2) f.name = null;
+    f.mood = mood(d.expressions);
+    const talking = isTalking(f, d.mouth);
+    f.doing = $('acting').checked ? action(d.box, talking) : '';
+    if (d.age !== null) f.ages = [...f.ages, d.age].slice(-25);
+    if (f.ages.length < 5) f.age = d.ageProblem || 'Age: checking...';
+    else {
+      const middle = Math.round([...f.ages].sort((a, b) => a - b)[Math.floor(f.ages.length / 2)]);
+      f.age = `Age about ${Math.max(0, middle - 5)}-${middle + 5}`;
+    }
+  }
+}
+
+function onSlow({ data }) {
+  if (data.type === 'ready') { slowReady = true; $('add').disabled = false; return readyStatus(); }
+  if (data.type === 'failed') return workerFailed(data.message);
+  if (data.type === 'error') return console.error(data.message);
+  if (data.type === 'enrolled') { jobs.get(data.job)?.(data.code); return jobs.delete(data.job); }
+  slowBusy = false;
+  if (data.session !== session || !running || !data.width) return;
+  slowMs = data.ms;
+  bodySize = { width: data.width, height: data.height };
+  if (data.things) things = data.things;
+  if (data.bodies) {
+    bodies = data.bodies.map(b => Object.assign(b.joints, { box: b.box }));
+    poseHistory = [...poseHistory.filter(h => data.time - h.time < 2000), { time: data.time, bodies }];
+    updateTracks(bodies, data.time);
+    for (const t of tracks) {
+      if (t.seen !== data.time) continue;
+      const before = t.alertUntil;
+      checkAlerts(t, data.time, +$('need').value, STRICTNESS[$('sense').value - 1]);
+      if (t.alertUntil !== before) t.alertUntil = performance.now() + 1500;
+    }
+  }
+  if (data.faces) readFaces(data);
+}
+
+// ---------- Drawing ----------
+let view = { x: 0, y: 0, width: 1, height: 1, screen: 1 };
+// A position in the camera picture (0 to 1) to a position on screen
+function place(x, y) {
+  const px = view.x + x * view.width;
+  return [mirrored() ? view.screen - px : px, view.y + y * view.height];
+}
+
+function closedCurve(ctx, points) {
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  ctx.beginPath();
+  ctx.moveTo(...mid(points.at(-1), points[0]));
+  points.forEach((p, i) => ctx.quadraticCurveTo(...p, ...mid(p, points[(i + 1) % points.length])));
+  ctx.closePath();
+}
+
+function pill(ctx, text, x, y, fill, color) {
+  const width = ctx.measureText(text).width + 16;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect ? ctx.roundRect(x, y, width, 26, 13) : ctx.rect(x, y, width, 26);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.fillText(text, x + 8, y + 18);
+  return width;
+}
+
+function drawFace(ctx, f, ease) {
+  if (!f.target.length) return;
+  if (f.drawn.length !== f.target.length) f.drawn = [...f.target];
+  else f.drawn = f.drawn.map((v, i) => v + (f.target[i] - v) * ease); // glide between updates
+  let at = 0;
+  const take = n => Array.from({ length: n }, () => place(f.drawn[at++], f.drawn[at++]));
+  const oval = take(36), { color, number } = style(f);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = 'rgba(0,0,0,.6)';
+  ctx.shadowBlur = 4;
+  closedCurve(ctx, oval);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  for (let e = 0; e < f.eyes; e++) {
+    const outline = take(16), [centre] = take(1);
+    if (!$('eyes').checked) continue;
+    ctx.lineWidth = 1.5;
+    closedCurve(ctx, outline);
+    ctx.stroke();
+    if (f.closedAt !== null) continue;
+    ctx.beginPath(); ctx.arc(...centre, f.radius[e] * view.width, 0, 7); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(...centre, 2, 0, 7); ctx.fill();
+  }
+  const across = oval.reduce((s, p) => s + p[0], 0) / oval.length;
+  if (across < 0 || across > view.screen) return;
+  // Label: ID in the face's color, then the name (saved and agreed) or "Unknown"
+  ctx.font = 'bold 15px -apple-system, sans-serif';
+  const top = Math.min(...oval.map(p => p[1])), middle = across;
+  const label = f.name || 'Unknown', tag = `#${number}`;
+  const total = ctx.measureText(tag).width + ctx.measureText(label).width + 36;
+  const x = Math.max(4, Math.min(middle - total / 2, view.screen - total - 4)), y = Math.max(52, top - 34);
+  const used = pill(ctx, tag, x, y, color, '#000');
+  pill(ctx, label, x + used + 4, y, f.name ? '#fff' : 'rgba(0,0,0,.65)', f.name ? '#d70015' : '#fff');
+}
+
 const BONES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
 
-function drawBody(ctx, track, now, showJoints) {
+function drawBody(ctx, track, now) {
   const joints = track.samples.at(-1).joints, box = joints.box;
   const red = now < track.alertUntil;
-  ctx.lineWidth = red ? 7 : 4;
-  ctx.strokeStyle = red ? 'red' : 'lime';
-  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  const map = p => place(p.x / bodySize.width, p.y / bodySize.height);
+  const a = map(box), b = map({ x: box.x + box.width, y: box.y + box.height });
+  ctx.lineWidth = red ? 6 : 2;
+  ctx.strokeStyle = red ? '#ff2d20' : '#30d158';
+  ctx.strokeRect(Math.min(a[0], b[0]), a[1], Math.abs(b[0] - a[0]), b[1] - a[1]);
   if (red) {
-    ctx.font = `bold ${Math.max(18, Math.round(ctx.canvas.width / 22))}px -apple-system, sans-serif`;
-    write(ctx, `Rule: ${track.rule}`, box.x + 6, Math.max(28, box.y + 28), 'white', 'red');
+    ctx.font = 'bold 16px -apple-system, sans-serif';
+    pill(ctx, `Rule: ${track.rule}`, Math.max(4, Math.min(a[0], b[0])), Math.max(90, a[1] + 6), '#d70015', '#fff');
   }
-  if (!showJoints) return;
+  if (!$('skeleton').checked) return;
   ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.strokeStyle = 'rgba(255,255,255,.8)';
   ctx.beginPath();
   for (const [i, j] of BONES) {
-    if (joints[i] && joints[j]) { ctx.moveTo(joints[i].x, joints[i].y); ctx.lineTo(joints[j].x, joints[j].y); }
+    if (joints[i] && joints[j]) { ctx.moveTo(...map(joints[i])); ctx.lineTo(...map(joints[j])); }
   }
   ctx.stroke();
   ctx.setLineDash([6, 6]); // dashed = prediction
-  ctx.strokeStyle = 'yellow';
-  ctx.fillStyle = 'yellow';
+  ctx.strokeStyle = ctx.fillStyle = '#ffd60a';
   for (const { from, to } of predict(track)) {
-    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
-    ctx.beginPath(); ctx.arc(to.x, to.y, 4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(...map(from)); ctx.lineTo(...map(to)); ctx.stroke();
+    ctx.beginPath(); ctx.arc(...map(to), 4, 0, 7); ctx.fill();
   }
   ctx.setLineDash([]);
 }
 
-// ---------- Eyes and pupils ----------
-// The face model gives six points around each eye. The pupil is estimated as the
-// middle of the darkest pixels inside that outline.
-function readEye(canvas, points) {
-  const xs = points.map(p => p.x), ys = points.map(p => p.y);
-  const x = Math.floor(Math.min(...xs)), y = Math.floor(Math.min(...ys));
-  const width = Math.ceil(Math.max(...xs)) - x, height = Math.ceil(Math.max(...ys)) - y;
-  if (width < 12 || height < 3) return { points, pupil: null, open: height / Math.max(width, 1) };
-  const pixels = canvas.getContext('2d').getImageData(x, y, width, height).data;
-  // Search only the inner part of the eye, so lashes and eyeliner are less likely to count
-  const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length;
-  const inner = points.map(p => ({ x: mx + (p.x - mx) * 0.7, y: my + (p.y - my) * 0.8 }));
-  const inside = (px, py) => inner.reduce((odd, a, i) => {
-    const b = inner[(i + 1) % inner.length];
-    return (a.y > py) !== (b.y > py) && px < (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x ? !odd : odd;
-  }, false);
-  const found = [];
-  for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) {
-    if (!inside(x + col + 0.5, y + row + 0.5)) continue;
-    const i = (row * width + col) * 4;
-    found.push({ x: x + col, y: y + row, light: pixels[i] + pixels[i + 1] + pixels[i + 2] });
-  }
-  found.sort((a, b) => a.light - b.light);
-  const dark = found.slice(0, Math.max(3, Math.round(found.length * 0.2)));
-  const pupil = dark.length ? { x: dark.reduce((t, p) => t + p.x, 0) / dark.length,
-                                y: dark.reduce((t, p) => t + p.y, 0) / dark.length } : null;
-  return { points, pupil, open: height / width,
-           across: pupil ? (pupil.x - Math.min(...xs)) / (Math.max(...xs) - Math.min(...xs)) : 0.5 };
+// ---------- Stats panel ----------
+const cards = new Map();
+function makeCard() {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.innerHTML = '<h3><span class="dot"></span><span></span></h3><div></div><div></div><div class="small">Eyes left to right, last minute</div><canvas width="600" height="88"></canvas><div class="small">Blinks counted in the last minute</div><canvas width="600" height="88"></canvas>';
+  return el;
 }
 
-function readEyes(canvas, face) {
-  if (face.detection.box.width < 90) return null; // too small to see pupils
-  const p = face.landmarks.positions;
-  const eyes = [readEye(canvas, p.slice(36, 42)), readEye(canvas, p.slice(42, 48))];
-  const open = (eyes[0].open + eyes[1].open) / 2;
-  const across = ((eyes[0].across ?? 0.5) + (eyes[1].across ?? 0.5)) / 2;
-  const text = open < 0.18 ? 'Eyes closed' : across < 0.42 ? 'Eyes: toward left' : across > 0.58 ? 'Eyes: toward right' : 'Eyes: center';
-  return { eyes, text };
-}
-
-function drawEyes(ctx, reading) {
-  for (const eye of reading.eyes) {
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'cyan';
-    ctx.beginPath();
-    eye.points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-    ctx.closePath();
-    ctx.stroke();
-    if (eye.pupil && reading.text !== 'Eyes closed') {
-      ctx.fillStyle = 'magenta';
-      ctx.beginPath(); ctx.arc(eye.pupil.x, eye.pupil.y, Math.max(1.5, distance(eye.points[0], eye.points[3]) * 0.1), 0, 7); ctx.fill();
-    }
-  }
-}
-
-// Check a small copy of the current camera picture instead of the live video
-const frame = document.createElement('canvas');
-function grabFrame(video) {
-  const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
-  frame.width = Math.round(video.videoWidth * scale);
-  frame.height = Math.round(video.videoHeight * scale);
-  frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
-  brighten(frame);
-  return frame;
-}
-
-// In dim light, brighten the copy being checked (the picture on screen stays the same)
-const meter = document.createElement('canvas');
-meter.width = meter.height = 32;
-function brighten(canvas) {
-  const small = meter.getContext('2d', { willReadFrequently: true });
-  small.drawImage(canvas, 0, 0, 32, 32);
-  const d = small.getImageData(0, 0, 32, 32).data;
-  let light = 0;
-  for (let i = 0; i < d.length; i += 4) light += (d[i] + d[i + 1] + d[i + 2]) / 3;
-  light /= d.length / 4;
+function graph(canvas, history, value, max, now) {
   const ctx = canvas.getContext('2d');
-  ctx.globalCompositeOperation = 'screen';
-  for (let k = 0; k < 3 && light < 70; k++) {
-    ctx.drawImage(canvas, 0, 0);
-    light = 255 - (255 - light) ** 2 / 255;
-  }
-  ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#64d2ff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  history.forEach((s, i) => {
+    const x = canvas.width * (1 - (now - s.time) / 60000), y = canvas.height - 6 - (canvas.height - 12) * value(s) / max;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
 }
 
-// ---------- Main loop ----------
-// Bodies are checked every round (movement is quick). Faces are checked about twice a second.
-let shown = [], lastFaces = 0, session = 0; // session changes when the camera is stopped
+function showStats(visible) {
+  const now = performance.now();
+  for (const [f, el] of cards) if (!visible.includes(f)) { el.remove(); cards.delete(f); }
+  for (const f of visible) {
+    if (!cards.has(f)) { cards.set(f, makeCard()); $('cards').append(cards.get(f)); }
+    const [title, eyes, other, , gaze, , blinks] = cards.get(f).children, { color, number } = style(f);
+    title.children[0].style.background = color;
+    title.children[1].textContent = `#${number} ${f.name || 'Unknown'}`;
+    eyes.textContent = `${gazeText(f)} · ${blinkText(f)}`;
+    other.textContent = [f.mood, f.age, f.doing].filter(Boolean).join(' · ');
+    graph(gaze, f.history, s => mirrored() ? 1 - s.h : s.h, 1, now);
+    graph(blinks, f.history, s => s.blinks, Math.max(10, ...f.history.map(s => s.blinks)), now);
+  }
+  const perSecond = eyeTimes.length / 3;
+  $('speed').textContent = `Eye tracking: ${perSecond.toFixed(1)} updates/s, ${Math.round(eyesMs)} ms each. Bodies and names: ${Math.round(slowMs)} ms per pass.` +
+    (perSecond && perSecond < 8 ? ' Too slow to count every blink.' : '');
+}
 
-async function checkFaces(picture) {
-  const m = matcher(); // only people saved with consent are in here
-  const task = faceapi.detectAllFaces(picture, options())
-    .withFaceLandmarks().withFaceExpressions().withAgeAndGender();
-  const faces = m ? await task.withFaceDescriptors() : await task;
-  const acting = $('acting').checked && poseModel && objectModel;
-  const result = [];
-  for (const face of faces) {
-    const best = m ? m.findBestMatch(face.descriptor) : null;
-    result.push({
-      box: face.detection.box,
-      name: best && best.label !== 'unknown' ? best.label : null,
-      feeling: mood(face.expressions),
-      doing: acting ? action(face.detection.box, isTalking(face)) : null,
-      years: await ageText(picture, face),
-      eyes: $('eyes').checked ? readEyes(picture, face) : null,
+// ---------- Camera and main loop ----------
+let facing = 'environment', stream = null, running = false, lastDraw = 0, lastPanel = 0;
+
+function sendFrames() {
+  const video = $('video');
+  if (!video.videoWidth) return;
+  const time = performance.now(), mine = session;
+  if (eyesReady && !eyesBusy) {
+    eyesBusy = true;
+    createImageBitmap(video).then(
+      bitmap => eyesWorker.postMessage({ type: 'frame', bitmap, time, session: mine }, [bitmap]),
+      () => eyesBusy = false);
+  }
+  if (slowReady && !slowBusy) {
+    slowBusy = true;
+    // Remember where each face is now, to match the answer later
+    snapshot = [...faces].filter(([, f]) => time - f.seen < 500).map(([id, f]) => {
+      const xs = f.target.slice(0, 72).filter((v, i) => i % 2 === 0), ys = f.target.slice(0, 72).filter((v, i) => i % 2);
+      return { id, x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
     });
+    createImageBitmap(video).then(
+      bitmap => slowWorker.postMessage({ type: 'frame', bitmap, time, session: mine,
+        bodies: $('bodiesOn').checked || $('acting').checked, objects: $('acting').checked,
+        needCodes: agreed.size > 0 }, [bitmap]),
+      () => slowBusy = false);
   }
-  return result;
 }
 
-async function loop() {
+function render(now) {
   if (!running) return;
-  const mine = session;
+  requestAnimationFrame(render);
+  sendFrames();
   const video = $('video'), canvas = $('overlay');
+  if (!video.videoWidth) return;
+  const width = canvas.clientWidth, height = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  // Same "cover" fit as the video
+  const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+  view = { width: video.videoWidth * scale, height: video.videoHeight * scale, screen: width };
+  view.x = (width - view.width) / 2;
+  view.y = (height - view.height) / 2;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  now = performance.now();
+  const ease = 1 - Math.exp(-Math.min(now - lastDraw, 100) / 50);
+  lastDraw = now;
+
+  const liveBodies = tracks.filter(t => now - t.seen < 1200);
+  if ($('bodiesOn').checked) for (const t of liveBodies) drawBody(ctx, t, now);
+  for (const [id, f] of faces) {
+    if (now - f.seen > 1500) { faces.delete(id); continue; }
+    if (f.name && now - f.nameSeen > NAME_LASTS_MS) f.name = null;
+    if (now - f.seen < 600) drawFace(ctx, f, ease);
+  }
+
+  const alerts = $('bodiesOn').checked ? liveBodies.filter(t => now < t.alertUntil).map(t => t.rule) : [];
+  $('alert').hidden = !alerts.length;
+  $('alert').textContent = `Movement rule: ${[...new Set(alerts)].join(', ')}`;
+
+  if (now - lastPanel > 300) {
+    lastPanel = now;
+    const visible = [...faces.values()].filter(f => now - f.seen < 1500);
+    say(problem || eyeError || (!eyeTimes.length ? 'Looking... the first check can take a while.' : `Faces: ${visible.length}`));
+    if (!$('statsSheet').hidden) showStats(visible);
+  }
+}
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  forgetScene();
   try {
-    if (!video.videoWidth) $('seen').textContent = 'Waiting for camera picture...';
-    else {
-      if (!$('seen').textContent.startsWith('People')) $('seen').textContent = 'Looking... the first check can take a while.';
-      const started = performance.now();
-      const picture = grabFrame(video);
-      if (poseModel) {
-        await scanBodies(picture);
-        const now = performance.now();
-        updateTracks(bodies, now);
-        for (const t of tracks) if (t.seen === now) checkAlerts(t, now, +$('need').value, STRICTNESS[$('sense').value - 1]);
-      }
-      if ($('acting').checked && objectModel && performance.now() - lastObjects > 2500) {
-        await scanObjects(picture);
-        lastObjects = performance.now();
-      }
-      if (performance.now() - lastFaces > 500) {
-        shown = await checkFaces(picture);
-        lastFaces = performance.now();
-      }
-      if (running) {
-        canvas.width = picture.width;
-        canvas.height = picture.height;
-        const ctx = canvas.getContext('2d'), now = performance.now();
-        for (const t of tracks) if (now - t.seen < 600) drawBody(ctx, t, now, $('skeleton').checked);
-        for (const f of shown) {
-          drawFace(ctx, f.box, f.name, f.feeling, f.doing, f.years);
-          if (f.eyes && $('eyes').checked) {
-            drawEyes(ctx, f.eyes);
-            ctx.font = `bold ${Math.max(14, Math.round(canvas.width / 30))}px -apple-system, sans-serif`;
-            write(ctx, f.eyes.text, f.box.x, f.box.y + 20, 'cyan', 'black');
-          }
-        }
-        const people = Math.max(tracks.filter(t => now - t.seen < 600).length, shown.length);
-        $('seen').textContent = `People: ${people}, faces: ${shown.length} (${Math.round(now - started)} ms per check)`;
-      }
-    }
-  } catch (e) { console.error(e); $('seen').textContent = `Error: ${e.message}`; }
-  if (running && mine === session) setTimeout(loop, 10);
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    stopCamera();
+    return say('Camera blocked. Allow camera access and make sure the address starts with https.');
+  }
+  $('video').srcObject = stream;
+  $('video').style.transform = mirrored() ? 'scaleX(-1)' : ''; // selfie view is a mirror
+  await $('video').play();
+  $('flip').disabled = false;
+  $('welcome').hidden = true;
+  $('start').classList.add('on');
+  $('start').firstElementChild.textContent = '■';
+  $('startText').textContent = 'Stop';
+  if (!running) { running = true; requestAnimationFrame(render); }
+}
+
+// A camera switch or stop must not carry faces or movements over
+function forgetScene() {
+  session++;
+  faces.clear();
+  tracks = []; poseHistory = []; bodies = []; things = []; snapshot = []; eyeTimes = [];
+  $('overlay').width = $('overlay').width; // wipes the drawing
+  $('alert').hidden = true;
 }
 
 // Turn the camera off and forget what was on screen
 function stopCamera() {
   running = false;
-  session++;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
   $('video').srcObject = null;
-  for (const c of [$('overlay'), frame]) c.width = c.width; // wipes the pictures
-  tracks = []; shown = []; poseHistory = []; ageTracks = []; mouths = [];
-  $('stop').disabled = $('flip').disabled = true;
-  $('seen').textContent = 'Camera off.';
+  forgetScene();
+  $('flip').disabled = true;
+  $('welcome').hidden = false;
+  $('start').classList.remove('on');
+  $('start').firstElementChild.textContent = '▶';
+  $('startText').textContent = 'Start';
+  cards.forEach(el => el.remove());
+  cards.clear();
+  say('Camera off.');
 }
-$('stop').onclick = stopCamera;
+
+$('start').onclick = () => stream ? stopCamera() : openCamera();
+$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; openCamera(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopCamera(); });
+
+// ---------- Panels ----------
+const sheets = [...document.querySelectorAll('.sheet')];
+function openSheet(id) {
+  for (const s of sheets) s.hidden = s.id !== id || !s.hidden;
+}
+for (const b of document.querySelectorAll('[data-sheet]')) b.onclick = () => openSheet(b.dataset.sheet);
+for (const b of document.querySelectorAll('.close')) b.onclick = () => sheets.forEach(s => s.hidden = true);
+
+// ---------- Adding people ----------
+const enroll = bitmap => new Promise(done => {
+  const job = nextJob++;
+  jobs.set(job, done);
+  slowWorker.postMessage({ type: 'enroll', job, bitmap }, [bitmap]);
+});
+
+$('add').onclick = async () => {
+  const name = $('name').value.trim(), files = [...$('photos').files], tell = t => $('addStatus').textContent = t;
+  if (!name || !files.length) return tell('Type a name and pick at least one photo.');
+  if (!$('consent').checked) return tell('Only add someone who agreed. Check the box to confirm.');
+  $('add').disabled = true;
+  const found = [];
+  for (const [i, file] of files.entries()) {
+    tell(`Reading photo ${i + 1} of ${files.length}...`);
+    try {
+      const code = await enroll(await createImageBitmap(file));
+      if (code) found.push(code);
+    } catch (e) { console.error(e); }
+  }
+  if (found.length) {
+    people[name] = [...(Object.hasOwn(people, name) ? people[name] : []), ...found];
+    agreed.add(name);
+    tell(`Added ${name} using ${found.length} of ${files.length} photos.`);
+    save();
+    showPeople();
+    $('name').value = $('photos').value = '';
+    $('consent').checked = false;
+  } else tell('No usable face found. Use clear photos with exactly one face.');
+  $('add').disabled = false;
+};
+
+$('clear').onclick = () => {
+  if (!confirm('Delete everyone?')) return;
+  people = {};
+  agreed.clear();
+  forgetNames();
+  save();
+  showPeople();
+};
+
+// ---------- Truth or lie: a guessing game. The speaker, not the camera, knows the answer. ----------
+let secret = null, right = 0, rounds = 0;
+const step = name => ['pick', 'guess', 'reveal'].forEach(id => $(id).hidden = id !== name);
+const showScore = () => $('score').textContent = rounds ? `Friends guessed right ${right} of ${rounds}.` : '';
+for (const b of document.querySelectorAll('[data-pick]')) b.onclick = () => { secret = b.dataset.pick; step('guess'); };
+for (const b of document.querySelectorAll('[data-guess]')) b.onclick = () => {
+  const won = b.dataset.guess === secret;
+  rounds++; right += won;
+  $('revealText').textContent = `${won ? 'Right!' : 'Fooled!'} The speaker picked ${secret === 'true' ? 'TRUTH' : 'LIE'}.`;
+  secret = null;
+  step('reveal');
+  showScore();
+};
+$('again').onclick = () => step('pick');
+$('resetScore').onclick = () => { right = rounds = 0; secret = null; step('pick'); showScore(); };
 
 const showSettings = () => {
   $('senseText').textContent = ['very low', 'low', 'medium', 'high', 'very high'][$('sense').value - 1];
@@ -675,30 +923,8 @@ const showSettings = () => {
 };
 $('sense').oninput = $('need').oninput = showSettings;
 showSettings();
-
-$('start').onclick = openCamera;
-$('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; openCamera(); };
-
 showPeople();
-(async () => {
-  try {
-    // Run on the processor (WASM), which avoids graphics chip hangs on some phones
-    faceapi.tf.setWasmPaths(WASM);
-    if (!await faceapi.tf.setBackend('wasm').catch(() => false)) await faceapi.tf.setBackend('cpu');
-    await faceapi.tf.ready();
-    await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
-    await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
-    await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
-    await faceapi.nets.faceExpressionNet.loadFromUri(MODELS);
-    await faceapi.nets.ageGenderNet.loadFromUri(MODELS);
-    $('add').disabled = $('start').disabled = false;
-    say('Ready. (version 12) Loading actions...');
-    await loadActionModels();
-    say(poseModel && objectModel ? 'Ready. (version 12)' : `Ready. (version 12) Actions could not load: ${actionError}`);
-  } catch (e) {
-    say("Couldn't load the face models. Check your internet and reload.");
-  }
-})();
+startWorkers();
 </script>
 </body>
 </html>
